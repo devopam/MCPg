@@ -17,6 +17,7 @@ from mcpg.config import load_settings
 from mcpg.pg_turbovec import (
     TurboVecError,
     TurboVecTuning,
+    audit_turbovec_indexes,
     create_turbovec_index,
     get_turbovec_index_health,
     get_turbovec_index_metadata,
@@ -1202,3 +1203,24 @@ async def test_whole_index_health_is_refused_under_tenant_roles() -> None:
     assert result.is_error
     assert "get_turbovec_index_health is disabled" in str(result.content)
     assert "row-level security" in str(result.content)
+
+
+async def test_audit_omits_the_category_when_the_extension_is_absent() -> None:
+    assert await audit_turbovec_indexes(_Driver(installed=False)) is None  # type: ignore[arg-type]
+
+
+async def test_audit_is_good_with_only_valid_indexes() -> None:
+    driver = _Driver(handlers=[(_BY_INDEX, [_index_row()]), ("ORDER BY", [_index_row()])])
+
+    result = await audit_turbovec_indexes(driver)  # type: ignore[arg-type]
+
+    assert result.status == "GOOD" and result.score == 100
+
+
+async def test_audit_flags_an_invalid_index() -> None:
+    driver = _Driver(handlers=[("ORDER BY", [_index_row(is_valid=False)])])
+
+    result = await audit_turbovec_indexes(driver)  # type: ignore[arg-type]
+
+    assert [m.name for m in result.metrics] == ["pg_turbovec:invalid_indexes"]
+    assert result.status == "WARNING" and result.score == 70

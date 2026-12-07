@@ -16,6 +16,7 @@ from _mcp_test_helpers import create_connected_server_and_client_session
 from mcpg.config import load_settings
 from mcpg.pg_textsearch import (
     TextSearchError,
+    audit_textsearch_indexes,
     create_textsearch_index,
     get_textsearch_index_metadata,
     get_textsearch_index_stats,
@@ -1027,3 +1028,46 @@ async def test_whole_index_stats_are_refused_under_tenant_roles() -> None:
     assert result.is_error
     assert "get_textsearch_index_stats is disabled" in str(result.content)
     assert "row-level security" in str(result.content)
+
+
+async def test_audit_omits_the_category_when_the_extension_is_absent() -> None:
+    assert await audit_textsearch_indexes(_Driver(installed=False)) is None  # type: ignore[arg-type]
+
+
+async def test_audit_is_good_when_nothing_is_wrong() -> None:
+    driver = _stats_driver()
+    driver.handlers.insert(0, ("current_setting('shared_preload_libraries'", [{"preloaded": True}]))
+    driver.handlers.append(("ORDER BY n.nspname, i.relname", [_INDEX_ROW]))
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    assert result.status == "GOOD" and result.score == 100
+    assert [m.name for m in result.metrics] == ["pg_textsearch:no_findings"]
+
+
+async def test_audit_flags_a_missing_preload_invalid_indexes_and_compaction() -> None:
+    driver = _stats_driver()
+    driver.handlers[:0] = [
+        ("current_setting('shared_preload_libraries'", [{"preloaded": False}]),
+        ("NOT ix.indisvalid", [{"schema": "public", "index": "broken"}]),
+        ("bm25_needs_compaction", [{"n": True}]),
+        ("ORDER BY n.nspname, i.relname", [_INDEX_ROW]),
+    ]
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    names = {m.name: m.status for m in result.metrics}
+    assert names == {
+        "pg_textsearch:preload": "WARNING",
+        "pg_textsearch:invalid_indexes": "CRITICAL",
+        "pg_textsearch:needs_compaction": "WARNING",
+    }
+    assert result.score == 100 - 15 - 30 - 15 and result.status == "CRITICAL"
+
+
+async def test_audit_skips_a_failing_probe_instead_of_failing_the_scan() -> None:
+    driver = _Driver(handlers=[("NOT ix.indisvalid", RuntimeError("boom"))])
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    assert result.status == "GOOD"

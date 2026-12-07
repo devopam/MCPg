@@ -967,6 +967,57 @@ async def _invalid_index_hint(database: Database, schema: str, table: str, index
     )
 
 
+# ---------------------------------------------------------------------------
+# Scorecard adapter (audit_database)
+# ---------------------------------------------------------------------------
+
+
+async def audit_turbovec_indexes(driver: SqlDriver) -> Any:
+    """Scorecard adapter: a ``CategoryResult``, or ``None`` when pg_turbovec is not installed.
+
+    Flags indexes left INVALID by a failed build. Search quality depends on
+    per-query settings, not on a database-wide state, so it is reported by
+    ``turbovec_search`` warnings rather than here.
+    """
+    from mcpg.audit import CategoryResult, MetricResult
+
+    try:
+        if await _extension_schema(driver) is None:
+            return None
+    except Exception:
+        return None
+
+    metrics: list[MetricResult] = []
+    try:
+        invalid = [i for i in await list_turbovec_indexes(driver) if not i.is_valid]
+    except Exception:
+        invalid = []
+    if invalid:
+        names = [f"{i.table_schema}.{i.index}" for i in invalid]
+        metrics.append(
+            MetricResult(
+                "pg_turbovec:invalid_indexes",
+                len(names),
+                "index",
+                "0 invalid",
+                "CRITICAL",
+                3,
+                "INVALID turbovec indexes (a failed or interrupted build): " + ", ".join(names[:5]),
+                "DROP INDEX CONCURRENTLY each one (after confirming no build is running), then recreate it.",
+            )
+        )
+        score = 70
+    else:
+        metrics.append(
+            MetricResult(
+                "pg_turbovec:no_findings", "ok", "finding", "no findings", "GOOD", 0, "No invalid turbovec indexes.", ""
+            )
+        )
+        score = 100
+    label = "GOOD" if score >= 90 else ("WARNING" if score >= 70 else "CRITICAL")
+    return CategoryResult(category="pg_turbovec Indexes", status=label, score=score, metrics=metrics)
+
+
 __all__ = [
     "CreateTurboVecIndexResult",
     "TurboVecError",
@@ -976,6 +1027,7 @@ __all__ = [
     "TurboVecSearchResult",
     "TurboVecStatus",
     "TurboVecTuning",
+    "audit_turbovec_indexes",
     "create_turbovec_index",
     "get_turbovec_index_health",
     "get_turbovec_index_metadata",

@@ -915,6 +915,114 @@ async def create_textsearch_index(
     )
 
 
+# ---------------------------------------------------------------------------
+# Scorecard adapter (audit_database)
+# ---------------------------------------------------------------------------
+
+_INVALID_BM25_SQL = """
+SELECT n.nspname AS schema, c.relname AS index
+FROM pg_index ix
+JOIN pg_class c ON c.oid = ix.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam
+WHERE am.amname = 'bm25' AND NOT ix.indisvalid
+ORDER BY 1, 2
+"""
+
+_AUDIT_STATS_LIMIT = 20
+
+
+def _metric(name: str, value: Any, target: str, status: str, evidence: str, suggestion: str = "") -> Any:
+    from mcpg.audit import MetricResult
+
+    severity = {"GOOD": 0, "WARNING": 2, "CRITICAL": 3}[status]
+    return MetricResult(name, value, "index", target, status, severity, evidence, suggestion)
+
+
+async def _audit_preload(driver: SqlDriver) -> Any:
+    rows = await driver.execute_query(
+        "SELECT current_setting('shared_preload_libraries', true) ~ 'pg_textsearch' AS preloaded",
+        force_readonly=True,
+    )
+    if not rows or rows[0].cells.get("preloaded") is not False:
+        return None
+    return _metric(
+        "pg_textsearch:preload",
+        "missing",
+        "pg_textsearch in shared_preload_libraries",
+        "WARNING",
+        "The extension is installed but the library is not in shared_preload_libraries.",
+        "Add pg_textsearch to shared_preload_libraries and restart; index builds and searches may fail.",
+    )
+
+
+async def _audit_invalid(driver: SqlDriver) -> Any:
+    rows = await driver.execute_query(_INVALID_BM25_SQL, force_readonly=True)
+    names = [f"{r.cells['schema']}.{r.cells['index']}" for r in rows or []]
+    if not names:
+        return None
+    return _metric(
+        "pg_textsearch:invalid_indexes",
+        len(names),
+        "0 invalid",
+        "CRITICAL",
+        "INVALID BM25 indexes (a failed or interrupted build): " + ", ".join(names[:5]),
+        "DROP INDEX CONCURRENTLY each one (after confirming no build is running), then recreate it.",
+    )
+
+
+async def _audit_compaction(driver: SqlDriver) -> Any:
+    needing: list[str] = []
+    for info in (await list_textsearch_indexes(driver))[:_AUDIT_STATS_LIMIT]:
+        stats = await get_textsearch_index_stats(driver, info.table_schema, info.index)
+        if stats.needs_compaction:
+            needing.append(f"{info.table_schema}.{info.index}")
+    if not needing:
+        return None
+    return _metric(
+        "pg_textsearch:needs_compaction",
+        len(needing),
+        "0 needing compaction",
+        "WARNING",
+        "BM25 indexes reporting that they need compaction: " + ", ".join(needing[:5]),
+        "Run maintain_textsearch_index with action='compact' on each.",
+    )
+
+
+async def audit_textsearch_indexes(driver: SqlDriver) -> Any:
+    """Scorecard adapter: a ``CategoryResult``, or ``None`` when pg_textsearch is not installed.
+
+    Checks that the library is in ``shared_preload_libraries``, that no BM25
+    index is left INVALID by a failed build, and that no index (among the first
+    twenty) reports that it needs compaction. Every probe is read-only and a
+    failing probe is skipped rather than failing the scan.
+    """
+    from mcpg.audit import CategoryResult
+
+    try:
+        if await _extension_schema(driver) is None:
+            return None
+    except Exception:
+        return None
+
+    metrics: list[Any] = []
+    for probe in (_audit_preload, _audit_invalid, _audit_compaction):
+        try:
+            found = await probe(driver)
+        except Exception:
+            continue
+        if found is not None:
+            metrics.append(found)
+    if not metrics:
+        metrics.append(
+            _metric("pg_textsearch:no_findings", "ok", "no findings", "GOOD", "All pg_textsearch checks passed.")
+        )
+
+    score = max(0, 100 - sum({2: 15, 3: 30}.get(m.severity, 0) for m in metrics))
+    label = "GOOD" if score >= 90 else ("WARNING" if score >= 70 else "CRITICAL")
+    return CategoryResult(category="pg_textsearch BM25 Indexes", status=label, score=score, metrics=metrics)
+
+
 __all__ = [
     "CreateTextSearchIndexResult",
     "MaintainTextSearchIndexResult",
@@ -924,6 +1032,7 @@ __all__ = [
     "TextSearchIndexStats",
     "TextSearchResult",
     "TextSearchStatus",
+    "audit_textsearch_indexes",
     "create_textsearch_index",
     "get_textsearch_index_metadata",
     "get_textsearch_index_stats",
