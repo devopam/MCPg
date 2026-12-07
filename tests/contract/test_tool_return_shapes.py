@@ -92,6 +92,7 @@ _KNOWN_HELPER_MODULES = (
     "pg_prewarm",
     "pg_search",
     "pg_textsearch",
+    "pg_turbovec",
     "pgq",
     "query",
     "pitr",

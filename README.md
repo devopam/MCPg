@@ -6,7 +6,7 @@
 
 **A production-grade [Model Context Protocol](https://modelcontextprotocol.io)
 server for PostgreSQL.** It lets AI agents safely inspect, query, operate, and
-tune a Postgres database — 286 tools spanning catalog introspection,
+tune a Postgres database — 292 tools spanning catalog introspection,
 query intelligence, natural-language SQL, structural diffs, hybrid search,
 graph queries, data movement, live ops, and more.
 
@@ -263,6 +263,8 @@ are one-shot commands, not configuration). The only required one is
 | `MCPG_ALLOW_TIMESCALEDB_ADMIN` | `false` | With unrestricted mode + `MCPG_ALLOW_DDL`, expose the destructive / heavy TimescaleDB tools (`drop_chunks`, `compress_chunk`, `decompress_chunk`, `reorder_chunk`, `merge_chunks`, `refresh_continuous_aggregate`, `run_job`, `alter_job`, `delete_job`); each needs `dry_run` then `confirm=true` + `confirmation_token`. See [docs/timescaledb.md](docs/timescaledb.md). |
 | `MCPG_ALLOW_ALTER_SYSTEM` | `false` | Expose `alter_system`, `alter_system_reset_all`, `reload_config` (unrestricted mode only; two-step `confirm=true` flow — see [docs/alter-system.md](docs/alter-system.md)). `MCPG_ALTER_SYSTEM_ALLOWLIST` / `MCPG_ALTER_SYSTEM_DENYLIST` (comma-separated GUC names) narrow or extend the built-in denylist. |
 | `MCPG_ALLOW_LISTEN` | `false` | Expose `LISTEN/NOTIFY` tools (`subscribe_channel`, `poll_notifications`, `unsubscribe_channel`, `list_notification_subscriptions`). |
+| `MCPG_TURBOVEC_OVERSAMPLE` | — | Server default for `turbovec.oversample` (1 to 100) applied to every `turbovec_search` call; a per-call `oversample` overrides it. The extension's own default of 1 recalled only about 27% of the true top 10 on clustered test data, and 20 recalled about 97%; see [docs/pg_turbovec.md](docs/pg_turbovec.md). Unset = leave the session's value alone. |
+| `MCPG_TURBOVEC_RERANK_MULTIPLIER` / `MCPG_TURBOVEC_SEARCH_K` / `MCPG_TURBOVEC_PROBES` | — | Same, for `turbovec.rerank_multiplier` (1 to 1024), `turbovec.search_k` (1 to 100000) and `turbovec.probes` (1 to 65536, IVF indexes only). |
 | `MCPG_ALLOWED_FUNCTIONS` | — | Comma-separated user-defined functions that `run_select` and related read tools may call, beyond the built-in allowlist. Each entry is `schema.name` or `schema.*`; unqualified names, system schemas (`pg_*`, `information_schema`) and never-grantable names (`pg_*`, `lo_*`, `dblink*`, `set_config`, `nextval`, `setval`, `lastval`, in any schema) are rejected. Quoted case-sensitive names never match. Queries still run in a read-only transaction. Only list functions you trust. |
 
 #### Authentication (HTTP transports only)
@@ -648,6 +650,7 @@ extension so you can make an informed choice.
 | Apache AGE | Apache 2.0 | Permissive. |
 | pg_search (ParadeDB) | **AGPL-3.0** | **Operators running a network service that lets users interact with `pg_search` are subject to AGPL's network clause** — typically the obligation to offer the source of `pg_search` (and any modifications) to those users. MCPg's wrappers don't extend that obligation to MCPg itself; you take on the obligation when you deploy and "convey" the extension over a network. If your service redistribution model is incompatible with AGPL's network clause, pick a different BM25 implementation (the [BM25 plan](docs/plans/bm25-integration.md) lists alternatives). |
 | pg_textsearch (Tiger Data) | PostgreSQL License | Permissive. Does not carry `pg_search`'s AGPL network clause. See [docs/pg_textsearch.md](docs/pg_textsearch.md). |
+| pg_turbovec | Apache 2.0 | Permissive. See [docs/pg_turbovec.md](docs/pg_turbovec.md). |
 
 This matrix is a starting point — for the binding answer on your specific
 deployment, consult the extension's upstream LICENSE file and (if it

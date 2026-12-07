@@ -319,6 +319,14 @@ class Settings:
     # ``schema.*``, lower-cased; unqualified names are rejected at load time so a
     # user function can never shadow a built-in. Empty by default.
     allowed_functions: tuple[str, ...] = ()
+    # Server-wide defaults for pg_turbovec searches (``MCPG_TURBOVEC_*``), applied with ``SET LOCAL`` to
+    # each ``turbovec_search`` call; a per-call argument overrides them. ``None`` = leave the extension's own
+    # setting alone. The extension's default ``oversample`` of 1 recalled only ~27% of the true top 10 on
+    # clustered data, so operators are encouraged to set it (see docs/pg_turbovec.md).
+    turbovec_oversample: float | None = None
+    turbovec_rerank_multiplier: float | None = None
+    turbovec_search_k: int | None = None
+    turbovec_probes: int | None = None
 
     def __repr__(self) -> str:
         # Never let credentials reach logs or tracebacks.
@@ -355,6 +363,9 @@ class Settings:
             f"pool_min_size={self.pool_min_size}, pool_max_size={self.pool_max_size}, "
             f"pool_check_connections={self.pool_check_connections}, "
             f"allowed_functions={self.allowed_functions!r}, "
+            f"turbovec_oversample={self.turbovec_oversample}, "
+            f"turbovec_rerank_multiplier={self.turbovec_rerank_multiplier}, "
+            f"turbovec_search_k={self.turbovec_search_k}, turbovec_probes={self.turbovec_probes}, "
             f"http_auth_token={http_auth_token_repr!r}, "
             f"auth_mode={self.auth_mode!r}, "
             f"oidc_issuer={self.oidc_issuer!r}, "
@@ -494,6 +505,27 @@ def _parse_bool(var: str, raw: str) -> bool:
     if value in _FALSE_VALUES:
         return False
     raise ConfigError(f"{var} must be a boolean (got {raw!r})")
+
+
+# Bounds the pg_turbovec extension enforces on its tuning settings (read from pg_settings on 2.16.4).
+TURBOVEC_TUNING_BOUNDS: dict[str, tuple[float, float]] = {
+    "oversample": (1.0, 100.0),
+    "rerank_multiplier": (1.0, 1024.0),
+    "search_k": (1, 100000),
+    "probes": (1, 65536),
+}
+
+
+def _parse_turbovec_number(var: str, raw: str, name: str, *, integer: bool) -> float | int:
+    low, high = TURBOVEC_TUNING_BOUNDS[name]
+    try:
+        value: float = int(raw) if integer else float(raw)
+    except ValueError:
+        kind = "an integer" if integer else "a number"
+        raise ConfigError(f"{var} must be {kind} (got {raw!r})") from None
+    if value != value or not low <= value <= high:  # NaN fails both comparisons
+        raise ConfigError(f"{var} must be between {low:g} and {high:g} (got {raw!r})")
+    return int(value) if integer else float(value)
 
 
 _FUNCTION_ENTRY = re.compile(r"^([a-z_][a-z0-9_$]*)\.([a-z_][a-z0-9_$]*|\*)$")
@@ -777,6 +809,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:  # noqa: C9
     pool_check_connections = True
     if (raw := env.get("MCPG_POOL_CHECK_CONNECTIONS")) is not None:
         pool_check_connections = _parse_bool("MCPG_POOL_CHECK_CONNECTIONS", raw)
+
+    turbovec_oversample: float | None = None
+    if (raw := env.get("MCPG_TURBOVEC_OVERSAMPLE")) is not None:
+        turbovec_oversample = float(
+            _parse_turbovec_number("MCPG_TURBOVEC_OVERSAMPLE", raw, "oversample", integer=False)
+        )
+    turbovec_rerank_multiplier: float | None = None
+    if (raw := env.get("MCPG_TURBOVEC_RERANK_MULTIPLIER")) is not None:
+        turbovec_rerank_multiplier = float(
+            _parse_turbovec_number("MCPG_TURBOVEC_RERANK_MULTIPLIER", raw, "rerank_multiplier", integer=False)
+        )
+    turbovec_search_k: int | None = None
+    if (raw := env.get("MCPG_TURBOVEC_SEARCH_K")) is not None:
+        turbovec_search_k = int(_parse_turbovec_number("MCPG_TURBOVEC_SEARCH_K", raw, "search_k", integer=True))
+    turbovec_probes: int | None = None
+    if (raw := env.get("MCPG_TURBOVEC_PROBES")) is not None:
+        turbovec_probes = int(_parse_turbovec_number("MCPG_TURBOVEC_PROBES", raw, "probes", integer=True))
 
     allowed_functions: tuple[str, ...] = ()
     if (raw := env.get("MCPG_ALLOWED_FUNCTIONS")) is not None:
@@ -1393,6 +1442,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:  # noqa: C9
         pool_max_size=pool_max_size,
         pool_check_connections=pool_check_connections,
         allowed_functions=allowed_functions,
+        turbovec_oversample=turbovec_oversample,
+        turbovec_rerank_multiplier=turbovec_rerank_multiplier,
+        turbovec_search_k=turbovec_search_k,
+        turbovec_probes=turbovec_probes,
         http_auth_token=http_auth_token,
         http_allow_unauthenticated=http_allow_unauthenticated,
         auth_mode=auth_mode,

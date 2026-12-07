@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **pg_turbovec support** (GH #381). Six tools: `get_turbovec_status`, `list_turbovec_indexes`,
+  `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search` and `create_turbovec_index` (DDL).
+  Built and tested against a real pg_turbovec 2.16.4 on PostgreSQL 19.0; the observed behaviour is in
+  [docs/pg_turbovec.md](docs/pg_turbovec.md). Findings that shaped the code: no `shared_preload_libraries` entry is
+  needed; vector dimensionality must be a multiple of 8 to build an index; `turbovec.vector` takes no type modifier;
+  an index serves only the operator that matches its operator class; a NULL vector has a NULL distance; the first
+  query on each connection materialises the index and is slow; pgvector `vector` / `halfvec` columns are indexed through
+  `(col::real[])::turbovec.vector`; `WITH (graph = true)` is deprecated by the extension, so it is not offered. All
+  extension objects are called schema-qualified. `pg_turbovec` is now an enableable extension. Index creation is
+  refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set.
+- **`turbovec_search` tuning: `oversample`, `rerank_multiplier`, `search_k`, `probes`**, per call or as server defaults
+  `MCPG_TURBOVEC_OVERSAMPLE` / `_RERANK_MULTIPLIER` / `_SEARCH_K` / `_PROBES` (ranges validated against the
+  extension's own). On clustered 100k x 64-d test data the extension's default (`oversample = 1`) recalled only about 27%
+  of the true top 10 and `oversample = 20` about 97%, with no error either way, so the result now carries a warning
+  when `oversample` is left at 1 and a `settings_applied` field. Settings are applied with `SET LOCAL` inside the
+  query's own read-only transaction and verified not to leak to later calls on the pooled connection.
+
 ### Changed
 
 - **CI: PostgreSQL 19 is a regular lane on the GA image** (issue #120). `Tests (PG 19)` now builds from
