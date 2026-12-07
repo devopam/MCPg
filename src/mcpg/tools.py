@@ -4243,7 +4243,9 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
             "k1/b, on-disk size, the segment count per compaction level, and "
             "whether compaction is due. The full upstream summary text is kept "
             "in ``summary``. Statistics cover the whole index, including rows "
-            "that row-level security hides from the caller. Read-only. "
+            "that row-level security hides from the caller, so the tool is "
+            "refused on the primary database when MCPG_DEFAULT_ROLE / "
+            "MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. "
             "Returns an object with `table_schema`, `index`, `total_docs`, "
             "`avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, "
             "`needs_compaction`, and `summary`.",
@@ -4254,12 +4256,14 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_textsearch.TextSearchIndexStats:
         settings = ctx.request_context.lifespan_context.settings
-        pg_textsearch.require_untenanted(
-            settings.default_role,
-            settings.allowed_roles,
-            "get_textsearch_index_stats",
-            "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
-        )
+        if database in (None, "primary"):  # a secondary's driver applies no tenant roles
+            pg_textsearch.require_untenanted(
+                settings.default_role,
+                settings.allowed_roles,
+                "get_textsearch_index_stats",
+                "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+                oidc_role_claim=settings.oidc_role_claim,
+            )
         return await pg_textsearch.get_textsearch_index_stats(_driver(ctx, database), schema, index)
 
     @server.tool(
@@ -4436,7 +4440,9 @@ def _register_pg_textsearch_ddl(server: MCPServer[AppContext]) -> None:
         concurrently: bool = True,
     ) -> pg_textsearch.CreateTextSearchIndexResult:
         settings = ctx.request_context.lifespan_context.settings
-        pg_textsearch.require_untenanted(settings.default_role, settings.allowed_roles)
+        pg_textsearch.require_untenanted(
+            settings.default_role, settings.allowed_roles, oidc_role_claim=settings.oidc_role_claim
+        )
         database = ctx.request_context.lifespan_context.database
         try:
             return await pg_textsearch.create_textsearch_index(
@@ -4516,7 +4522,11 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
             "is degraded and the estimated slowdown, the vector and slot "
             "counts, whether they match, tombstone density, and corruption "
             "flags. Deleting rows did not mark an index degraded in testing; "
-            "REINDEX reclaims space and refreshes the counts. Read-only. "
+            "REINDEX reclaims space and refreshes the counts. The figures cover "
+            "the whole index, including rows that row-level security hides, so "
+            "the tool is refused on the primary database when "
+            "MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is "
+            "set. Read-only. "
             "Returns an object with `table_schema`, `index`, `degraded`, "
             "`lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, "
             "`recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, "
@@ -4528,12 +4538,14 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_turbovec.TurboVecIndexHealth:
         settings = ctx.request_context.lifespan_context.settings
-        pg_turbovec.require_untenanted(
-            settings.default_role,
-            settings.allowed_roles,
-            "get_turbovec_index_health",
-            "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
-        )
+        if database in (None, "primary"):  # a secondary's driver applies no tenant roles
+            pg_turbovec.require_untenanted(
+                settings.default_role,
+                settings.allowed_roles,
+                "get_turbovec_index_health",
+                "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+                oidc_role_claim=settings.oidc_role_claim,
+            )
         return await pg_turbovec.get_turbovec_index_health(_driver(ctx, database), schema, index)
 
     @server.tool(
@@ -4708,7 +4720,9 @@ def _register_pg_turbovec_ddl(server: MCPServer[AppContext]) -> None:
         concurrently: bool = True,
     ) -> pg_turbovec.CreateTurboVecIndexResult:
         settings = ctx.request_context.lifespan_context.settings
-        pg_turbovec.require_untenanted(settings.default_role, settings.allowed_roles)
+        pg_turbovec.require_untenanted(
+            settings.default_role, settings.allowed_roles, oidc_role_claim=settings.oidc_role_claim
+        )
         database = ctx.request_context.lifespan_context.database
         try:
             return await pg_turbovec.create_turbovec_index(

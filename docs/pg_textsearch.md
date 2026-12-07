@@ -238,8 +238,13 @@ SELECT count(*) FROM s.secret;                                   -- 1000 visible
 SELECT bm25_summarize_index('"s"."secret_bm25"');                -- total_docs: 2000
 ```
 
-`get_textsearch_index_stats` returns that same whole-index summary to any role that
-can call the underlying function, so treat its counts as index-wide, not per-role.
+The extension function returns that same whole-index summary to any role that can call it,
+so its counts are index-wide, not per-role. For that reason the MCP tool
+`get_textsearch_index_stats` is **refused on the primary database** when
+`MCPG_DEFAULT_ROLE`, `MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set (a configured
+secondary applies no tenant roles, so it is not refused there). The extension offers no
+per-role variant of these figures, so there is no tenant-safe substitute to offer; use the
+other read tools, which run as the tenant role.
 
 ## Measured performance (indicative only)
 

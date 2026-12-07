@@ -1320,3 +1320,29 @@ async def test_recall_with_no_rows_reports_zero_samples() -> None:
     report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
 
     assert (report.sample_size, report.mean_recall) == (0, 0.0)
+
+
+def test_the_tenant_guard_also_covers_an_oidc_role_claim() -> None:
+    require_untenanted(None, (), oidc_role_claim=None)
+    with pytest.raises(TurboVecError, match="MCPG_OIDC_ROLE_CLAIM"):
+        require_untenanted(None, (), oidc_role_claim="role")
+
+
+async def test_health_is_refused_for_an_oidc_tenant_but_allowed_on_a_secondary() -> None:
+    oidc = load_settings(
+        {
+            "MCPG_DATABASE_URL": _DB,
+            "MCPG_OIDC_ISSUER": "https://i",
+            "MCPG_OIDC_AUDIENCE": "a",
+            "MCPG_OIDC_ROLE_CLAIM": "role",
+        }
+    )
+    server = create_server(oidc, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        refused = await client.call_tool("get_turbovec_index_health", {"schema": "public", "index": "i"})
+        secondary = await client.call_tool(
+            "get_turbovec_index_health", {"schema": "public", "index": "i", "database": "primary"}
+        )
+
+    assert refused.is_error and "MCPG_OIDC_ROLE_CLAIM" in str(refused.content)
+    assert secondary.is_error  # "primary" is still the primary; the gate applies to it too

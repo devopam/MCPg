@@ -107,15 +107,25 @@ def require_untenanted(
     allowed_roles: tuple[str, ...],
     tool: str = "create_textsearch_index",
     reason: str = "it runs as the connection login and would bypass per-role privilege separation",
+    oidc_role_claim: str | None = None,
 ) -> None:
-    """Refuse DDL when tenant roles are configured.
+    """Refuse a tool when per-request tenant roles are in force.
 
-    :func:`create_textsearch_index` runs on an autocommit pool connection as
-    the connection login, which would bypass the per-role privilege separation
-    that ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
+    One guard for every pg_textsearch tool that cannot respect the tenant boundary:
+
+    * ``create_textsearch_index`` (DDL) runs on an autocommit pool connection as the connection login, which
+      would bypass the per-role privilege separation that ``MCPG_DEFAULT_ROLE`` /
+      ``MCPG_ALLOWED_ROLES`` enforce.
+    * the whole-index statistics / health tool reports figures that include rows hidden by
+      row-level security, and the extension offers no per-role variant.
+
+    Tenancy is active when a default role, an allow-list, or an OIDC role claim (which supplies the
+    role per request) is configured. ``tool`` and ``reason`` name the refused tool in the error.
     """
-    if default_role is not None or allowed_roles:
-        raise TextSearchError(f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: {reason}")
+    if default_role is not None or allowed_roles or oidc_role_claim is not None:
+        raise TextSearchError(
+            f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set: {reason}"
+        )
 
 
 # ---------------------------------------------------------------------------

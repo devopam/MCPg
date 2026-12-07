@@ -22,7 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - `get_textsearch_index_stats` and `get_turbovec_index_health` are now refused when `MCPG_DEFAULT_ROLE` /
-  `MCPG_ALLOWED_ROLES` is set. Both report whole-index figures from the extension, which include rows that tenant roles
+  `MCPG_ALLOWED_ROLES` (or `MCPG_OIDC_ROLE_CLAIM`) is set on the primary database. Both report whole-index figures from the extension, which include rows that tenant roles
   cannot see under row-level security. The 0.8.5 release notes described this as a limitation; it is now enforced.
 
 ## [0.8.5] - 2026-12-07

@@ -251,5 +251,6 @@ when no tuning is applied; with tuning it is written into the statement as valid
 ## Tenant roles
 
 `get_turbovec_index_health` reports whole-index figures from the extension, which include vectors that a tenant role
-cannot see under row-level security. It is therefore refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set,
-like `create_turbovec_index`.
+cannot see under row-level security. It is therefore refused on the primary database when `MCPG_DEFAULT_ROLE`,
+`MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set, like `create_turbovec_index`. A configured secondary database
+applies no tenant roles and is not refused. The extension offers no per-role variant of these figures.

@@ -1171,3 +1171,27 @@ async def test_hybrid_wraps_database_failures() -> None:
 
     with pytest.raises(TextSearchError, match="hybrid search failed: boom"):
         await hybrid_textsearch_vector_search(driver, **_HYBRID)  # type: ignore[arg-type]
+
+
+def test_the_tenant_guard_also_covers_an_oidc_role_claim() -> None:
+    require_untenanted(None, (), oidc_role_claim=None)
+    with pytest.raises(TextSearchError, match="MCPG_OIDC_ROLE_CLAIM"):
+        require_untenanted(None, (), oidc_role_claim="role")
+
+
+async def test_stats_tool_gate_applies_only_to_the_primary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    called = AsyncMock(side_effect=TextSearchError("reached the stats code"))
+    monkeypatch.setattr("mcpg.pg_textsearch.get_textsearch_index_stats", called)
+    tenant = load_settings({"MCPG_DATABASE_URL": "postgresql://u:p@localhost/db", "MCPG_DEFAULT_ROLE": "tenant_a"})
+    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        primary = await client.call_tool("get_textsearch_index_stats", {"schema": "public", "index": "i"})
+        secondary = await client.call_tool(
+            "get_textsearch_index_stats", {"schema": "public", "index": "i", "database": "analytics"}
+        )
+
+    assert "is disabled" in str(primary.content)
+    called.assert_awaited_once()  # only the secondary call got past the gate
+    assert "reached the stats code" in str(secondary.content)
