@@ -312,7 +312,7 @@ async def test_per_call_and_default_tuning_apply_to_one_query_and_do_not_leak(
         "probes": "4",
     }
     assert not any("oversample" in w for w in tuned.warnings)
-    assert [h.row["id"] for h in tuned.hits] == [h.row["id"] for h in plain.hits] or len(tuned.hits) == 5
+    assert len(tuned.hits) == 5  # the call works; that it changes neighbours is shown on clustered data below
 
     # Server-wide defaults fill in; the per-call value still wins.
     both = await turbovec_search(
@@ -328,3 +328,124 @@ async def test_per_call_and_default_tuning_apply_to_one_query_and_do_not_leak(
         "SET LOCAL turbovec.oversample = 20; SELECT current_setting('turbovec.oversample') AS v", force_readonly=True
     )
     assert seen[0].cells["v"] == "20"
+
+
+async def test_tuning_changes_which_neighbours_a_clustered_search_returns(
+    connected_database: Database, items_schema: str
+) -> None:
+    """On tightly clustered data the default recalls few of the true neighbours; ``oversample`` recovers them.
+
+    The reference is an exact sequential scan with the same operator. The assertion is monotone (tuned is at
+    least as good as default) rather than a fixed recall, so it holds across extension versions.
+    """
+    schema, _ = _split(items_schema)
+    driver = connected_database.driver()
+    rng = random.Random(11)
+    dim, clusters, per_cluster = 16, 12, 150
+    centres = [[rng.uniform(-1, 1) for _ in range(dim)] for _ in range(clusters)]
+    await connected_database.run_unmanaged(f"CREATE TABLE {schema}.clustered (id int PRIMARY KEY, emb turbovec.vector)")
+    rows = []
+    for i in range(clusters * per_cluster):
+        point = [c + rng.uniform(-0.15, 0.15) for c in centres[i % clusters]]
+        rows.append(f"({i}, '[" + ",".join(f"{x:.5f}" for x in point) + "]')")
+    await connected_database.run_unmanaged(f"INSERT INTO {schema}.clustered VALUES {','.join(rows)}")
+    await create_turbovec_index(
+        connected_database, schema=schema, table="clustered", column="emb", index="clustered_ip", bit_width=2
+    )
+
+    async def ids(vector: list[float], **tuning: float) -> set[int]:
+        found = await turbovec_search(
+            driver,
+            schema=schema,
+            table="clustered",
+            column="emb",
+            query_vector=vector,
+            columns=["id"],
+            limit=10,
+            tuning=TurboVecTuning(**tuning),  # type: ignore[arg-type]
+        )
+        return {h.row["id"] for h in found.hits}
+
+    async def exact(vector: list[float]) -> set[int]:
+        literal = "[" + ",".join(repr(x) for x in vector) + "]"
+        got = await driver.execute_query(
+            "SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off; "
+            f"SELECT id FROM {schema}.clustered "
+            f"""ORDER BY emb OPERATOR("turbovec".<#>) '{literal}'::"turbovec".vector LIMIT 10""",
+            force_readonly=True,
+        )
+        return {r.cells["id"] for r in got or []}
+
+    default_overlap = tuned_overlap = 0
+    for query_id in range(0, clusters * per_cluster, 97)[:15]:
+        vector = await _vector_of_table(driver, schema, "clustered", query_id)
+        truth = await exact(vector)
+        default_overlap += len(truth & await ids(vector))
+        tuned_overlap += len(truth & await ids(vector, oversample=20, rerank_multiplier=256, search_k=2000))
+    assert tuned_overlap >= default_overlap
+    assert tuned_overlap >= 0.9 * 10 * 15  # with the knobs raised, recall is high
+
+
+async def test_a_user_defined_type_named_vector_is_refused(connected_database: Database, items_schema: str) -> None:
+    schema, _ = _split(items_schema)
+    driver = connected_database.driver()
+    await connected_database.run_unmanaged(f"CREATE DOMAIN {schema}.vector AS real[]")
+    await connected_database.run_unmanaged(f"CREATE TABLE {schema}.fake (id int PRIMARY KEY, emb {schema}.vector)")
+
+    with pytest.raises(TurboVecError, match=r"has type .*\.vector"):
+        await turbovec_search(driver, schema=schema, table="fake", column="emb", query_vector=[1.0] * 8, columns=["id"])
+    with pytest.raises(TurboVecError, match=r"has type .*\.vector"):
+        await create_turbovec_index(
+            connected_database, schema=schema, table="fake", column="emb", index="fake_i", concurrently=False
+        )
+
+
+async def test_a_partial_index_is_not_counted_as_coverage(connected_database: Database, items_schema: str) -> None:
+    schema, _ = _split(items_schema)
+    driver = connected_database.driver()
+    await connected_database.run_unmanaged(
+        f'CREATE INDEX items_partial ON {schema}.items USING turbovec (emb "turbovec".vec_ip_ops) WHERE id < 100'
+    )
+    query = await _vector_of(driver, schema, 5)
+
+    result = await turbovec_search(
+        driver, schema=schema, table="items", column="emb", query_vector=query, columns=["id"], limit=3
+    )
+
+    assert any("invalid or partial index covering it was not counted" in w for w in result.warnings)
+
+
+async def test_a_pgvector_column_named_like_the_extension_schema_works(
+    connected_database: Database, items_schema: str
+) -> None:
+    schema, has_pgvector = _split(items_schema)
+    if not has_pgvector:
+        pytest.skip("pgvector is not available on this server")
+    driver = connected_database.driver()
+    await connected_database.run_unmanaged(f'CREATE TABLE {schema}.odd (id int PRIMARY KEY, "turbovec" vector({_DIM}))')
+    await connected_database.run_unmanaged(
+        f"INSERT INTO {schema}.odd VALUES (1, '[1,2,3,4,5,6,7,8]'), (2, '[8,7,6,5,4,3,2,1]')"
+    )
+    await create_turbovec_index(
+        connected_database, schema=schema, table="odd", column="turbovec", index="odd_i", metric="l2"
+    )
+
+    result = await turbovec_search(
+        driver,
+        schema=schema,
+        table="odd",
+        column="turbovec",
+        query_vector=[1, 2, 3, 4, 5, 6, 7, 8],
+        columns=["id"],
+        metric="l2",
+        limit=2,
+    )
+
+    assert result.hits[0].row["id"] == 1
+
+
+async def _vector_of_table(driver: object, schema: str, table: str, row_id: int) -> list[float]:
+    rows = await driver.execute_query(  # type: ignore[attr-defined]
+        f"SELECT emb::text AS t FROM {schema}.{table} WHERE id = %s", params=[row_id], force_readonly=True
+    )
+    return [float(x) for x in rows[0].cells["t"].strip("[]").split(",")]

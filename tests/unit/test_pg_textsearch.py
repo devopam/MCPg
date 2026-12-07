@@ -952,3 +952,14 @@ async def test_maintenance_tool_targets_the_primary_only() -> None:
 
     assert "database" not in tools["maintain_textsearch_index"].input_schema["properties"]
     assert "database" in tools["get_textsearch_index_stats"].input_schema["properties"]
+
+
+async def test_a_failed_build_that_is_still_running_is_not_reported_as_a_leftover() -> None:
+    db = _Database(fail_with=RuntimeError("deadlock detected"))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"building": True}]))
+
+    with pytest.raises(TextSearchError) as excinfo:
+        await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    message = str(excinfo.value)
+    assert "still in progress" in message and "DROP INDEX" not in message

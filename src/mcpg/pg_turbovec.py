@@ -69,7 +69,7 @@ from typing import Any
 from mcpg.config import TURBOVEC_TUNING_BOUNDS
 from mcpg.database import Database
 from mcpg.errors import MCPgError
-from mcpg.identifiers import IdentifierError, ensure_identifier
+from mcpg.identifiers import IdentifierError, ensure_identifier, quote_identifier
 from mcpg.sql import SqlDriver
 
 _EXTENSION = "pg_turbovec"
@@ -82,6 +82,13 @@ _LISTS_MIN, _LISTS_MAX = 0, 1_000_000
 _DIM_MAX = 65535
 _DIM_MULTIPLE = 8  # the extension indexes only multiples of 8 dimensions
 _TABLE_ALIAS = "t"
+# Added to every search so the setting is read on the same connection, in the same statement, as the query.
+_SESSION_OVERSAMPLE = "current_setting('turbovec.oversample', true) AS session_oversample"
+_OVERSAMPLE_WARNING = (
+    "turbovec.oversample is at its default of 1. On clustered 100k x 64-d data that recalled only about 27% of "
+    "the true top 10, and oversample=20 recalled about 97%. Pass oversample, set MCPG_TURBOVEC_OVERSAMPLE, or "
+    "set it per role or database; and measure recall on your own data."
+)
 
 # metric -> (operator class, ordering operator). Fixed here, never from the caller.
 _METRICS: dict[str, tuple[str, str]] = {
@@ -106,10 +113,14 @@ _TUNING_SETTINGS = (
 _EXTENSION_SCHEMA_SQL = (
     "SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = %s"
 )
+# The owning extension of the column's type (NULL for a user-defined or built-in type): a type is only
+# trusted as turbovec's or pgvector's if the extension actually owns it, not because of its name.
 _COLUMN_TYPE_SQL = (
-    "SELECT t.typname AS typname, tn.nspname AS type_schema FROM pg_attribute a "
+    "SELECT t.typname AS typname, tn.nspname AS type_schema, ext.extname AS type_extension FROM pg_attribute a "
     "JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
     "JOIN pg_type t ON t.oid = a.atttypid JOIN pg_namespace tn ON tn.oid = t.typnamespace "
+    "LEFT JOIN pg_depend d ON d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e' "
+    "LEFT JOIN pg_extension ext ON ext.oid = d.refobjid "
     "WHERE n.nspname = %s AND c.relname = %s AND a.attname = %s AND a.attnum > 0 AND NOT a.attisdropped"
 )
 
@@ -153,6 +164,8 @@ class TurboVecIndexInfo:
     size_bytes: int | None = None
     is_expression: bool = False
     is_partial: bool = False
+    # False for an index PostgreSQL will not use (an INVALID leftover or one still being built).
+    is_valid: bool = True
     # ``pg_get_indexdef`` output: the authoritative description, and the only
     # place an expression or partial-index predicate is visible.
     definition: str | None = None
@@ -306,8 +319,11 @@ def _validate_identifier(name: str, kind: str) -> None:
 
 
 def _quote_ident(name: str) -> str:
-    """Quote an identifier the way ``format('%I')`` would."""
-    return '"' + name.replace('"', '""') + '"'
+    """Quote an identifier with the project's shared helper (validated, embedded quotes doubled)."""
+    try:
+        return quote_identifier(name)
+    except IdentifierError as exc:
+        raise TurboVecError(str(exc)) from exc
 
 
 def _maybe_int(value: Any) -> int | None:
@@ -412,7 +428,8 @@ SELECT
     pg_get_indexdef(i.oid) AS definition,
     pg_relation_size(i.oid) AS size_bytes,
     (ix.indexprs IS NOT NULL) AS is_expression,
-    (ix.indpred IS NOT NULL) AS is_partial
+    (ix.indpred IS NOT NULL) AS is_partial,
+    (ix.indisvalid AND ix.indisready) AS is_valid
 FROM pg_index ix
 JOIN pg_class i      ON i.oid = ix.indexrelid
 JOIN pg_class t      ON t.oid = ix.indrelid
@@ -443,6 +460,7 @@ def _info_from_row(cells: dict[str, Any]) -> TurboVecIndexInfo:
         size_bytes=_maybe_int(cells.get("size_bytes")),
         is_expression=bool(cells.get("is_expression")),
         is_partial=bool(cells.get("is_partial")),
+        is_valid=cells.get("is_valid") is not False,
         definition=cells.get("definition") if isinstance(cells.get("definition"), str) else None,
         index_options=options,
     )
@@ -473,15 +491,24 @@ class _ColumnKind:
     type_name: str
 
 
-async def _column_kind(driver: SqlDriver, ext_schema: str, schema: str, table: str, column: str) -> _ColumnKind:
-    rows = await driver.execute_query(_COLUMN_TYPE_SQL, params=[schema, table, column], force_readonly=True)
+async def _column_kind(
+    driver: SqlDriver, schema: str, table: str, column: str, *, on_primary: bool = False
+) -> _ColumnKind:
+    """Classify the column by the extension that owns its type.
+
+    Only ``pg_turbovec``'s ``vector`` is indexed directly and only pgvector's ``vector`` / ``halfvec`` are cast.
+    A user-defined type that merely shares those names is refused: casting it to ``real[]`` would run its
+    cast function with the pool's privileges.
+    """
+    rows = await driver.execute_query(_COLUMN_TYPE_SQL, params=[schema, table, column], force_readonly=not on_primary)
     if not rows:
         raise TurboVecError(f"column {schema}.{table}.{column} does not exist")
     type_name = str(rows[0].cells["typname"])
     type_schema = str(rows[0].cells["type_schema"])
-    if type_name == "vector" and type_schema == ext_schema:
+    owner = rows[0].cells.get("type_extension")
+    if owner == _EXTENSION and type_name == "vector":
         return _ColumnKind(native=True, type_name=type_name)
-    if type_name in {"vector", "halfvec"} and type_schema != ext_schema:
+    if owner == "vector" and type_name in {"vector", "halfvec"}:
         return _ColumnKind(native=False, type_name=type_name)  # pgvector
     raise TurboVecError(
         f"column {schema}.{table}.{column} has type {type_schema}.{type_name}; pg_turbovec indexes "
@@ -489,9 +516,9 @@ async def _column_kind(driver: SqlDriver, ext_schema: str, schema: str, table: s
     )
 
 
-def _vector_expression(ext: str, column: str, kind: _ColumnKind) -> str:
-    """The expression that yields a ``turbovec.vector`` for ``column``."""
-    quoted = _quote_ident(column)
+def _vector_expression(ext: str, column: str, kind: _ColumnKind, *, alias: str | None = None) -> str:
+    """The expression that yields a ``turbovec.vector`` for ``column`` (optionally qualified by a table alias)."""
+    quoted = _quote_ident(column) if alias is None else f"{alias}.{_quote_ident(column)}"
     return quoted if kind.native else f"(({quoted}::real[])::{ext}.vector)"
 
 
@@ -693,14 +720,12 @@ async def turbovec_search(
     assignments = effective.assignments()
     opclass, operator = _METRICS[metric]
     ext_schema = await _require_extension_schema(driver)
-    kind = await _column_kind(driver, ext_schema, schema, table, column)
+    kind = await _column_kind(driver, schema, table, column)
     warnings = await _index_warnings(driver, schema, table, column, kind, opclass, metric)
-    if effective.oversample is None:
-        warnings.extend(await _oversample_warning(driver))
 
     ext = _quote_ident(ext_schema)
     alias = _TABLE_ALIAS
-    expression = _vector_expression(ext, column, kind).replace(_quote_ident(column), f"{alias}.{_quote_ident(column)}")
+    expression = _vector_expression(ext, column, kind, alias=alias)
     projection = "".join(
         f"{alias}.{_quote_ident(name)} AS {_quote_ident('c_' + str(i))}, " for i, name in enumerate(select_columns)
     )
@@ -711,11 +736,17 @@ async def turbovec_search(
         # the limit (a validated int) are written in; every SET LOCAL value is a validated number as well.
         distance = f"{expression} OPERATOR({ext}.{operator}) '{vector_text}'::{ext}.vector"
         set_local = "".join(f"SET LOCAL turbovec.{name} = {value}; " for name, value in assignments.items())
-        sql = f"{set_local}SELECT {projection}{distance} AS distance {from_clause}ORDER BY {distance} LIMIT {limit}"
+        sql = (
+            f"{set_local}SELECT {projection}{distance} AS distance, {_SESSION_OVERSAMPLE} "
+            f"{from_clause}ORDER BY {distance} LIMIT {limit}"
+        )
         params = None
     else:
         distance = f"{expression} OPERATOR({ext}.{operator}) %s::{ext}.vector"
-        sql = f"SELECT {projection}{distance} AS distance {from_clause}ORDER BY {distance} LIMIT %s"
+        sql = (
+            f"SELECT {projection}{distance} AS distance, {_SESSION_OVERSAMPLE} "
+            f"{from_clause}ORDER BY {distance} LIMIT %s"
+        )
         params = [vector_text, vector_text, limit]
     try:
         rows = await driver.execute_query(sql, params=params, force_readonly=True)
@@ -729,6 +760,11 @@ async def turbovec_search(
         for row in rows or []
         if row.cells["distance"] is not None
     ]
+    # The value the query actually ran with: read in the same statement, so it is the same connection and
+    # reflects any SET LOCAL just applied. With no rows it is unknown, so fall back to what was requested.
+    ran_with = _maybe_float(rows[0].cells.get("session_oversample")) if rows else effective.oversample
+    if ran_with is None or ran_with <= 1.0:
+        warnings.append(_OVERSAMPLE_WARNING)
     return TurboVecSearchResult(
         table_schema=schema,
         table=table,
@@ -742,38 +778,43 @@ async def turbovec_search(
     )
 
 
-async def _oversample_warning(driver: SqlDriver) -> list[str]:
-    """Warn when ``turbovec.oversample`` is effectively its default of 1 for this session."""
-    rows = await driver.execute_query("SELECT current_setting('turbovec.oversample', true) AS v", force_readonly=True)
-    raw = rows[0].cells.get("v") if rows else None
-    value = _maybe_float(raw)
-    if value is not None and value > 1.0:
-        return []  # already raised at the role / database / server level
-    return [
-        "turbovec.oversample is at its default of 1. On clustered 100k x 64-d data that recalled only about 27% of "
-        "the true top 10, and oversample=20 recalled about 97%. Pass oversample, set MCPG_TURBOVEC_OVERSAMPLE, or "
-        "set it per role or database; and measure recall on your own data."
-    ]
-
-
 async def _index_warnings(
     driver: SqlDriver, schema: str, table: str, column: str, kind: _ColumnKind, opclass: str, metric: str
 ) -> list[str]:
-    """Say so when no turbovec index can serve this search (so it is an exact scan)."""
+    """Say so when no usable turbovec index can serve this search (so it is an exact scan).
+
+    An INVALID or not-yet-ready index, and a partial index (whose predicate this search does not imply),
+    are not counted: PostgreSQL will not use them for it. A pgvector expression index is matched on the
+    column name as PostgreSQL itself would render it (``quote_ident``), so quoted names are found.
+    """
     rows = await driver.execute_query(_INDEXES_ON_TABLE_SQL, params=[schema, table], force_readonly=True)
+    quoted: str | None = None
+    if not kind.native:
+        quote_rows = await driver.execute_query("SELECT quote_ident(%s) AS q", params=[column], force_readonly=True)
+        quoted = str(quote_rows[0].cells["q"]) if quote_rows else _quote_ident(column)
+    unusable = 0
     for row in rows or []:
         info = _info_from_row(row.cells)
         if info.opclass != opclass:
             continue
         # A native column index lists the column; a pgvector index is an expression over it.
-        if kind.native and column in info.columns:
-            return []
-        if not kind.native and info.is_expression and info.definition and f"({column})::real[]" in info.definition:
-            return []
+        covers = (kind.native and column in info.columns) or (
+            not kind.native
+            and info.is_expression
+            and info.definition is not None
+            and f"({quoted})::real[]" in info.definition
+        )
+        if not covers:
+            continue
+        if not info.is_valid or info.is_partial:
+            unusable += 1
+            continue
+        return []
+    note = " (an invalid or partial index covering it was not counted)" if unusable else ""
     return [
-        f"No pg_turbovec index with operator class {opclass} covers {schema}.{table}.{column}, so the {metric} "
-        "search is an exact sequential scan (the planner only uses an index for the operator that matches its "
-        "operator class)."
+        f"No usable pg_turbovec index with operator class {opclass} covers {schema}.{table}.{column}{note}, so the "
+        f"{metric} search is an exact sequential scan (the planner only uses an index for the operator that "
+        "matches its operator class)."
     ]
 
 
@@ -826,7 +867,7 @@ async def create_turbovec_index(
     if ext_schema is None:
         raise TurboVecError("pg_turbovec extension is not installed; call enable_extension('pg_turbovec') first")
     ext = _quote_ident(ext_schema)
-    kind = await _column_kind(driver, ext_schema, schema, table, column)
+    kind = await _column_kind(driver, schema, table, column, on_primary=True)
 
     options = {
         name: value for name, value in (("bit_width", bit_width), ("lists", lists), ("dim", dim)) if value is not None
@@ -858,10 +899,15 @@ async def create_turbovec_index(
 
 
 async def _invalid_index_hint(database: Database, schema: str, index: str) -> str:
-    """Describe a leftover INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort)."""
+    """Describe an INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort).
+
+    An index that is not yet valid is also what another session's *running* build looks like, so
+    ``pg_stat_progress_create_index`` is consulted first: dropping a build in progress would be wrong advice.
+    """
     try:
         rows = await database.driver().execute_query(
-            "SELECT 1 AS invalid FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = c.oid) AS building "
+            "FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = %s AND c.relname = %s AND NOT ix.indisvalid",
             params=[schema, index],
@@ -871,6 +917,11 @@ async def _invalid_index_hint(database: Database, schema: str, index: str) -> st
         return ""
     if not rows:
         return ""
+    if rows[0].cells.get("building"):
+        return (
+            f" An index named {schema}.{index} exists and a build of it is still in progress (another session may "
+            "be creating it); wait for it to finish instead of dropping it."
+        )
     return (
         f" An INVALID index named {schema}.{index} was left behind; drop it (DROP INDEX CONCURRENTLY "
         f"{_quote_ident(schema)}.{_quote_ident(index)}) before retrying."

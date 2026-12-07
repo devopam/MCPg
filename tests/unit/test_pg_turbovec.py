@@ -83,28 +83,38 @@ def _index_row(**over: Any) -> dict[str, Any]:
         "size_bytes": 880 * 1024,
         "is_expression": False,
         "is_partial": False,
+        "is_valid": True,
     }
     row.update(over)
     return row
 
 
 def _expr_row(column: str = "pv", opclass: str = "vec_cosine_ops", **over: Any) -> dict[str, Any]:
-    return _index_row(
-        index=f"items_{column}",
-        columns=[],
-        opclass=opclass,
-        reloptions=None,
-        is_expression=True,
-        definition=(
+    fields: dict[str, Any] = {
+        "index": f"items_{column}",
+        "columns": [],
+        "opclass": opclass,
+        "reloptions": None,
+        "is_expression": True,
+        "definition": (
             f"CREATE INDEX items_{column} ON public.items USING turbovec "
             f"(((({column})::real[])::turbovec.vector) turbovec.{opclass})"
         ),
-        **over,
-    )
+    }
+    fields.update(over)
+    return _index_row(**fields)
 
 
-def _column(typname: str = "vector", type_schema: str = "turbovec") -> tuple[str, list[dict[str, Any]]]:
-    return (_COLUMN_TYPE, [{"typname": typname, "type_schema": type_schema}])
+_UNSET: Any = object()
+
+
+def _column(
+    typname: str = "vector", type_schema: str = "turbovec", owner: Any = _UNSET
+) -> tuple[str, list[dict[str, Any]]]:
+    """A column-type row. ``owner`` is the extension that owns the type (default: inferred like a real install)."""
+    if owner is _UNSET:
+        owner = "pg_turbovec" if type_schema == "turbovec" else "vector" if typname in {"vector", "halfvec"} else None
+    return (_COLUMN_TYPE, [{"typname": typname, "type_schema": type_schema, "type_extension": owner}])
 
 
 # --------------------------------------------------------------------------
@@ -324,16 +334,23 @@ _SEARCH = {"schema": "public", "table": "items", "column": "emb", "query_vector"
 
 
 def _search_driver(
-    *, rows: list[dict[str, Any]] | None = None, index_rows: Any = None, column: Any = None, oversample: Any = "20"
+    *,
+    rows: list[dict[str, Any]] | None = None,
+    index_rows: Any = None,
+    column: Any = None,
+    oversample: Any = "20",
+    quoted: str | None = None,
 ) -> _Driver:
-    return _Driver(
-        handlers=[
-            ("current_setting('turbovec.oversample'", [{"v": oversample}]),
-            column or _column(),
-            (_BY_TABLE, index_rows if index_rows is not None else [_index_row()]),
-            ("AS distance", rows if rows is not None else [{"c_0": 1, "distance": -2.5}, {"c_0": 2, "distance": -1.0}]),
-        ]
-    )
+    """``oversample`` is what the search statement reports it ran with (its ``session_oversample`` column)."""
+    base = rows if rows is not None else [{"c_0": 1, "distance": -2.5}, {"c_0": 2, "distance": -1.0}]
+    handlers: list[tuple[str, Any]] = [
+        column or _column(),
+        (_BY_TABLE, index_rows if index_rows is not None else [_index_row()]),
+        ("AS distance", [{"session_oversample": oversample, **row} for row in base]),
+    ]
+    if quoted is not None:
+        handlers.insert(0, ("quote_ident(", [{"q": quoted}]))
+    return _Driver(handlers=handlers)
 
 
 async def test_search_orders_by_the_metrics_qualified_operator() -> None:
@@ -370,7 +387,7 @@ async def test_search_picks_the_operator_for_each_metric(metric: str, operator: 
 
 
 async def test_search_casts_a_pgvector_column_through_real_array() -> None:
-    driver = _search_driver(column=_column("vector", "public"), index_rows=[_expr_row("emb")])
+    driver = _search_driver(column=_column("vector", "public"), index_rows=[_expr_row("emb")], quoted="emb")
 
     result = await turbovec_search(driver, **_SEARCH, metric="cosine")  # type: ignore[arg-type]
 
@@ -380,7 +397,9 @@ async def test_search_casts_a_pgvector_column_through_real_array() -> None:
 
 
 async def test_search_casts_a_halfvec_column_too() -> None:
-    driver = _search_driver(column=_column("halfvec", "public"), index_rows=[_expr_row("emb", "vec_l2_ops")])
+    driver = _search_driver(
+        column=_column("halfvec", "public"), index_rows=[_expr_row("emb", "vec_l2_ops")], quoted="emb"
+    )
 
     result = await turbovec_search(driver, **_SEARCH, metric="l2")  # type: ignore[arg-type]
 
@@ -822,14 +841,46 @@ async def test_search_warns_when_oversample_is_left_at_its_default(session_value
 
 
 async def test_no_oversample_warning_when_it_is_set_for_the_call_or_by_the_server() -> None:
+    # In a real database the SET LOCAL is visible to the same statement, so it reports 20.0.
     for kwargs in ({"tuning": TurboVecTuning(oversample=20)}, {"defaults": TurboVecTuning(oversample=20)}):
-        driver = _search_driver(oversample=None)
+        driver = _search_driver(oversample="20.0")
 
         result = await turbovec_search(driver, **_SEARCH, **kwargs)  # type: ignore[arg-type]
 
         assert not any("oversample" in w for w in result.warnings)
-        # The session value is not even consulted when the setting is supplied.
-        assert not any("current_setting('turbovec.oversample'" in c[0] for c in driver.calls)
+
+
+@pytest.mark.parametrize("where", ["tuning", "defaults"])
+async def test_an_explicit_oversample_of_one_still_warns(where: str) -> None:
+    # Review finding: explicitly asking for the low-recall value must not silence the caveat.
+    driver = _search_driver(oversample="1.0")
+
+    result = await turbovec_search(driver, **_SEARCH, **{where: TurboVecTuning(oversample=1)})  # type: ignore[arg-type]
+
+    assert any("oversample is at its default of 1" in w for w in result.warnings)
+
+
+async def test_the_oversample_value_is_read_in_the_search_statement_not_a_separate_call() -> None:
+    # A separate probe could hit a different pooled connection than the search (review finding).
+    driver = _search_driver()
+
+    await turbovec_search(driver, **_SEARCH)  # type: ignore[arg-type]
+
+    sql = driver.call_containing("AS distance")[0]
+    assert "current_setting('turbovec.oversample', true) AS session_oversample" in sql
+    assert not any(c[0].startswith("SELECT current_setting") for c in driver.calls)
+
+
+async def test_with_no_rows_the_warning_falls_back_to_what_was_requested() -> None:
+    quiet = await turbovec_search(
+        _search_driver(rows=[]),
+        **_SEARCH,
+        tuning=TurboVecTuning(oversample=20),  # type: ignore[arg-type]
+    )
+    loud = await turbovec_search(_search_driver(rows=[]), **_SEARCH)  # type: ignore[arg-type]
+
+    assert not any("oversample" in w for w in quiet.warnings)
+    assert any("oversample" in w for w in loud.warnings)
 
 
 @pytest.mark.parametrize(
@@ -870,14 +921,6 @@ def test_tuning_accepts_the_range_boundaries() -> None:
     }
 
 
-async def test_invalid_tuning_never_reaches_the_database() -> None:
-    driver = _search_driver()
-
-    with pytest.raises(TurboVecError):
-        await turbovec_search(driver, **_SEARCH, tuning=TurboVecTuning(oversample=1000))  # type: ignore[arg-type]
-    assert driver.calls == []
-
-
 def test_rendered_setting_values_are_only_numbers() -> None:
     rendered = TurboVecTuning(oversample=2.5, rerank_multiplier=16, search_k=32, probes=16).assignments()
 
@@ -887,10 +930,9 @@ def test_rendered_setting_values_are_only_numbers() -> None:
 async def test_the_search_tool_applies_call_arguments_over_server_defaults() -> None:
     routes = {
         "JOIN pg_namespace n ON n.oid = e.extnamespace": [{"schema": "turbovec"}],
-        "FROM pg_attribute a": [{"typname": "vector", "type_schema": "turbovec"}],
+        "FROM pg_attribute a": [{"typname": "vector", "type_schema": "turbovec", "type_extension": "pg_turbovec"}],
         "AND n.nspname = %s AND t.relname = %s": [_index_row()],
-        "current_setting('turbovec.oversample'": [{"v": "1"}],
-        "AS distance": [{"c_0": 1, "distance": -2.5}],
+        "AS distance": [{"c_0": 1, "distance": -2.5, "session_oversample": "4.0"}],
     }
     driver = FakeRoutingDriver(routes)
     settings = load_settings(
@@ -912,8 +954,9 @@ async def test_the_search_tool_applies_call_arguments_over_server_defaults() -> 
     assert sent[1].startswith("SET LOCAL turbovec.oversample = 20.0; SET LOCAL turbovec.search_k = 500; ")
 
 
-async def test_the_search_tool_rejects_an_out_of_range_setting_as_a_tool_error() -> None:
-    server = create_server(_READ, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+async def test_the_search_tool_rejects_an_out_of_range_setting_without_touching_the_database() -> None:
+    driver = FakeRoutingDriver({})
+    server = create_server(_READ, database=FakeDatabase(driver))  # type: ignore[arg-type]
     async with create_connected_server_and_client_session(server) as client:
         result = await client.call_tool(
             "turbovec_search",
@@ -928,3 +971,117 @@ async def test_the_search_tool_rejects_an_out_of_range_setting_as_a_tool_error()
         )
 
     assert result.is_error and "oversample" in str(result.content)
+    assert driver.calls == []  # rejected at the tool boundary, before any SQL
+
+
+# --------------------------------------------------------------------------
+# Hardening found in review (verified against the real extension)
+# --------------------------------------------------------------------------
+
+
+async def test_a_user_defined_type_that_merely_shares_the_name_is_refused() -> None:
+    # Casting it to real[] would run its cast function with the pool's privileges.
+    column = _column("vector", "evil", owner=None)
+
+    with pytest.raises(TurboVecError, match=r"has type evil\.vector"):
+        await turbovec_search(_search_driver(column=column), **_SEARCH)  # type: ignore[arg-type]
+    db = _Database(column=_column("halfvec", "evil", owner=None))
+    with pytest.raises(TurboVecError, match=r"has type evil\.halfvec"):
+        await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
+    assert db.ddl == []
+
+
+async def test_a_type_owned_by_another_extension_is_refused() -> None:
+    with pytest.raises(TurboVecError, match="has type"):
+        await turbovec_search(_search_driver(column=_column("vector", "public", owner="other_ext")), **_SEARCH)  # type: ignore[arg-type]
+
+
+async def test_the_column_type_is_looked_up_by_owning_extension() -> None:
+    driver = _search_driver()
+
+    await turbovec_search(driver, **_SEARCH)  # type: ignore[arg-type]
+
+    assert "pg_depend" in driver.call_containing("FROM pg_attribute a")[0]
+
+
+async def test_a_column_named_like_the_extension_schema_does_not_corrupt_the_cast() -> None:
+    # Review finding: a global str.replace on the column name also rewrote the cast's schema qualifier.
+    driver = _search_driver(column=_column("vector", "public"), index_rows=[_expr_row("turbovec")])
+
+    await turbovec_search(driver, **{**_SEARCH, "column": "turbovec"})  # type: ignore[arg-type]
+
+    sql = driver.call_containing("AS distance")[0]
+    assert '((t."turbovec"::real[])::"turbovec".vector) OPERATOR("turbovec".<#>)' in sql
+    assert '"t."' not in sql
+
+
+async def test_create_reads_the_column_type_on_the_primary() -> None:
+    db = _Database()
+
+    await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    assert db.driver().call_containing("FROM pg_attribute a")[2] is False  # not read-only, so not a replica
+
+
+async def test_search_reads_the_column_type_read_only() -> None:
+    driver = _search_driver()
+
+    await turbovec_search(driver, **_SEARCH)  # type: ignore[arg-type]
+
+    assert driver.call_containing("FROM pg_attribute a")[2] is True
+
+
+@pytest.mark.parametrize("override", [{"is_valid": False}, {"is_partial": True}])
+async def test_an_invalid_or_partial_index_does_not_count_as_coverage(override: dict[str, Any]) -> None:
+    driver = _search_driver(index_rows=[_index_row(**override)])
+
+    result = await turbovec_search(driver, **_SEARCH)  # type: ignore[arg-type]
+
+    flagged = [w for w in result.warnings if "No usable pg_turbovec index" in w]
+    assert len(flagged) == 1 and "invalid or partial index covering it was not counted" in flagged[0]
+
+
+async def test_a_valid_index_still_counts_when_an_invalid_one_exists_too() -> None:
+    rows = [_index_row(index="bad", is_valid=False), _index_row(index="good")]
+    driver = _search_driver(index_rows=rows)
+
+    result = await turbovec_search(driver, **_SEARCH)  # type: ignore[arg-type]
+
+    assert not any("No usable" in w for w in result.warnings)
+
+
+async def test_a_quoted_column_name_is_matched_the_way_postgres_renders_it() -> None:
+    # pg_get_indexdef quotes names that need it; the match uses the database's own quote_ident.
+    definition = (
+        'CREATE INDEX items_x ON public.items USING turbovec (((("My Col")::real[])::turbovec.vector) '
+        "turbovec.vec_cosine_ops)"
+    )
+    driver = _search_driver(
+        column=_column("vector", "public"),
+        index_rows=[_expr_row("x", definition=definition)],
+        quoted='"My Col"',
+    )
+
+    result = await turbovec_search(driver, **{**_SEARCH, "column": "My Col"}, metric="cosine")  # type: ignore[arg-type]
+
+    assert not any("No usable" in w for w in result.warnings)
+    assert driver.call_containing("quote_ident(")[1] == ["My Col"]
+
+
+async def test_a_failed_build_that_is_still_running_is_not_reported_as_a_leftover() -> None:
+    db = _Database(fail_with=RuntimeError("could not create unique index"))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"building": True}]))
+
+    with pytest.raises(TurboVecError) as excinfo:
+        await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    message = str(excinfo.value)
+    assert "still in progress" in message and "DROP INDEX" not in message
+
+
+async def test_the_identifier_quoting_goes_through_the_shared_helper() -> None:
+    db = _Database()
+
+    with pytest.raises(TurboVecError):
+        await create_turbovec_index(db, schema="s", table="t", column="c", index="x" * 64)  # type: ignore[arg-type]
+    assert db.ddl == []

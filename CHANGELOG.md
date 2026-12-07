@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **pg_turbovec support** (GH #381). Six tools: `get_turbovec_status`, `list_turbovec_indexes`,
+- **pg_turbovec support** (GH #381), in the new module `mcpg.pg_turbovec`. Six tools: `get_turbovec_status`, `list_turbovec_indexes`,
   `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search` and `create_turbovec_index` (DDL).
   Built and tested against a real pg_turbovec 2.16.4 on PostgreSQL 19.0; the observed behaviour is in
   [docs/pg_turbovec.md](docs/pg_turbovec.md). Findings that shaped the code: no `shared_preload_libraries` entry is

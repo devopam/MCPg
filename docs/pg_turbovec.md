@@ -217,6 +217,12 @@ Visible after `LOAD 'pg_turbovec'`; defaults observed on 2.16.4.
 | `turbovec_search` | read | Nearest neighbours by `inner_product` / `cosine` / `l2` / `l1`; optional `oversample`, `rerank_multiplier`, `search_k`, `probes` per call (server defaults via `MCPG_TURBOVEC_*`); warns when no index can serve the metric or `oversample` is left at 1 |
 | `create_turbovec_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | Native column, or a pgvector `vector` / `halfvec` column through the fixed cast expression; **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set**; a failed concurrent build says how to drop the leftover `INVALID` index |
 
+Column types are recognised by the **extension that owns them**, not by name: only pg_turbovec's `vector` is indexed directly
+and only pgvector's `vector` / `halfvec` are cast through `real[]`. A user-defined type that merely shares those names is
+refused, because casting it would run its cast function with the pool's privileges **[test]**. When checking whether a search
+can use an index, an `INVALID` index, one still being built, and a partial index (whose predicate the search does not imply)
+are not counted **[test]**, and a quoted column name is matched the way PostgreSQL renders it.
+
 `enable_extension('pg_turbovec')` works (no preload step). The tools call every extension object schema-qualified,
 validate and quote every identifier, bind the query vector, and run reads in a read-only transaction.
 

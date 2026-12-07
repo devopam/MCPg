@@ -574,6 +574,11 @@ _TOOL_TO_BUCKET_OVERRIDES: dict[str, str] = {
     # list_turboquant_indexes / list_pg_search_indexes are search-bucket.
     "list_turboquant_indexes": "vector_search",
     "list_turbovec_indexes": "vector_search",
+    "get_turbovec_status": "vector_search",
+    "get_turbovec_index_metadata": "vector_search",
+    "get_turbovec_index_health": "vector_search",
+    "turbovec_search": "vector_search",
+    "create_turbovec_index": "vector_search",
     "list_pg_search_indexes": "text_search",
     "list_textsearch_indexes": "text_search",
     # list_replicas is operational read-replica visibility.

@@ -792,10 +792,15 @@ async def _best_effort_level_counts(driver: SqlDriver, ext: str, ref: str) -> li
 
 
 async def _invalid_index_hint(database: Database, schema: str, index: str) -> str:
-    """Describe a leftover INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort)."""
+    """Describe an INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort).
+
+    An index that is not yet valid is also what another session's *running* build looks like, so
+    ``pg_stat_progress_create_index`` is consulted first: dropping a build in progress would be wrong advice.
+    """
     try:
         rows = await database.driver().execute_query(
-            "SELECT 1 AS invalid FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = c.oid) AS building "
+            "FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = %s AND c.relname = %s AND NOT ix.indisvalid",
             params=[schema, index],
@@ -805,6 +810,11 @@ async def _invalid_index_hint(database: Database, schema: str, index: str) -> st
         return ""
     if not rows:
         return ""
+    if rows[0].cells.get("building"):
+        return (
+            f" An index named {schema}.{index} exists and a build of it is still in progress (another session may "
+            "be creating it); wait for it to finish instead of dropping it."
+        )
     return (
         f" An INVALID index named {schema}.{index} was left behind; drop it (DROP INDEX CONCURRENTLY "
         f"{_index_ref(schema, index)}) before retrying."
