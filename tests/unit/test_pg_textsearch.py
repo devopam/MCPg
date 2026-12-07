@@ -22,12 +22,13 @@ from mcpg.pg_textsearch import (
     get_textsearch_status,
     list_textsearch_indexes,
     maintain_textsearch_index,
+    require_untenanted,
     textsearch_run,
 )
 from mcpg.server import create_server
 from mcpg.sql import SqlDriver
 
-_EXT_CHECK = "SELECT 1 AS present FROM pg_extension WHERE extname = %s"
+_EXT_CHECK = "FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace"
 
 
 class _Driver:
@@ -48,7 +49,7 @@ class _Driver:
     ) -> list[SqlDriver.RowResult] | None:
         self.calls.append((query, params, force_readonly))
         if _EXT_CHECK in query:
-            return [SqlDriver.RowResult(cells={"present": 1})] if self.installed else []
+            return [SqlDriver.RowResult(cells={"schema": "public"})] if self.installed else []
         for substring, rows in self.handlers:
             if substring in query:
                 if isinstance(rows, Exception):
@@ -61,6 +62,9 @@ class _Driver:
 
     def call_containing(self, text: str) -> tuple[str, list[Any] | None, bool]:
         return next(c for c in self.calls if text in c[0])
+
+    def probe_calls(self) -> list[tuple[str, list[Any] | None, bool]]:
+        return [c for c in self.calls if _EXT_CHECK in c[0]]
 
 
 _INDEX_ROW = {
@@ -93,7 +97,7 @@ async def test_list_maps_rows_and_parses_reloptions() -> None:
 
     [info] = await list_textsearch_indexes(driver)  # type: ignore[arg-type]
 
-    assert (info.schema, info.index, info.table, info.columns) == ("public", "docs_bm25", "docs", ["body"])
+    assert (info.table_schema, info.index, info.table, info.columns) == ("public", "docs_bm25", "docs", ["body"])
     assert (info.text_config, info.k1, info.b) == ("english", 1.2, 0.75)
     assert info.size_bytes == 8192
     assert info.is_partial is False
@@ -238,10 +242,11 @@ async def test_run_without_a_tsquery_ranks_only() -> None:
     sql, params, readonly = driver.non_probe_calls()[-1]
     assert readonly is True
     assert "WHERE" not in sql
-    assert 't."body" <@> to_bm25query(%s, %s)' in sql
-    assert sql.count("to_bm25query(%s, %s)") == 2  # projection + ORDER BY
+    # Extension objects are called schema-qualified so a search_path schema cannot hijack them.
+    assert 't."body" OPERATOR("public".<@>) "public".to_bm25query(%s, %s)' in sql
+    assert sql.count('"public".to_bm25query(%s, %s)') == 2  # projection + ORDER BY
     assert "ORDER BY" in sql and sql.rstrip().endswith("LIMIT %s")
-    assert params == ["jaundice", "public.docs_bm25", "jaundice", "public.docs_bm25", 10]
+    assert params == ["jaundice", '"public"."docs_bm25"', "jaundice", '"public"."docs_bm25"', 10]
     # Larger is better: the score is the negated <@> distance.
     assert [h.score for h in result.hits] == [2.5, 1.0]
     assert result.hits[0].row == {"body": "a"}
@@ -285,11 +290,11 @@ async def test_run_filters_with_the_indexs_own_text_config_by_default() -> None:
     assert 'WHERE t."body" @@ websearch_to_tsquery(%s::regconfig, %s)' in sql
     assert params == [
         "jaundice",
-        "public.docs_bm25",
+        '"public"."docs_bm25"',
         "english",
         "jaundice & neonatal",
         "jaundice",
-        "public.docs_bm25",
+        '"public"."docs_bm25"',
         5,
     ]
     assert result.effective_tsquery == "'jaundic' & 'neonat'"
@@ -327,7 +332,8 @@ async def test_run_selects_the_requested_columns() -> None:
 
 
 async def test_run_quotes_identifiers_instead_of_trusting_them() -> None:
-    driver = _Driver(handlers=[_META, ("to_bm25query", [])])
+    odd = {**_INDEX_ROW, "schema": 's"x', "index": "i", "table": "t;drop table users", "columns": ["b ody"]}
+    driver = _Driver(handlers=[("AND n.nspname = %s", [odd]), ("to_bm25query", [])])
 
     await textsearch_run(
         driver,  # type: ignore[arg-type]
@@ -444,7 +450,9 @@ async def test_stats_pass_the_index_as_a_bound_qualified_name() -> None:
 
     await get_textsearch_index_stats(driver, "public", "docs_bm25")  # type: ignore[arg-type]
 
-    assert driver.call_containing("bm25_summarize_index")[1] == ["public.docs_bm25"]
+    summarize = driver.call_containing("bm25_summarize_index")
+    assert summarize[0].startswith('SELECT "public".bm25_summarize_index(')  # extension-schema qualified
+    assert summarize[1] == ['"public"."docs_bm25"']
     assert driver.call_containing("bm25_level_counts")[1] == ['"public"."docs_bm25"']
 
 
@@ -467,8 +475,8 @@ def _maintain_driver(*, is_bm25: bool = True) -> _Driver:
     ("action", "function", "argument"),
     [
         ("compact", "bm25_compact", '"public"."docs_bm25"'),
-        ("merge", "bm25_force_merge", "public.docs_bm25"),
-        ("spill", "bm25_spill_index", "public.docs_bm25"),
+        ("merge", "bm25_force_merge", '"public"."docs_bm25"'),
+        ("spill", "bm25_spill_index", '"public"."docs_bm25"'),
     ],
 )
 async def test_maintain_runs_the_matching_function(action: str, function: str, argument: str) -> None:
@@ -476,13 +484,13 @@ async def test_maintain_runs_the_matching_function(action: str, function: str, a
 
     result = await maintain_textsearch_index(driver, schema="public", index="docs_bm25", action=action)  # type: ignore[arg-type]
 
-    sql, params, readonly = driver.call_containing(f"SELECT {function}(")
+    sql, params, readonly = driver.call_containing(f'SELECT "public".{function}(')
     assert params == [argument]
     assert readonly is False
     assert (result.action, result.function) == (action, function)
     assert result.level_counts_before == [0, 1, 0, 0, 0, 0, 0, 0]
     assert result.level_counts_after == [0, 1, 0, 0, 0, 0, 0, 0]
-    assert sql.startswith(f"SELECT {function}(")
+    assert sql.startswith(f'SELECT "public".{function}(')
 
 
 async def test_maintain_returns_the_spill_page_count() -> None:
@@ -501,7 +509,7 @@ async def test_maintain_refuses_anything_that_is_not_a_bm25_index() -> None:
 
     with pytest.raises(TextSearchError, match="not a pg_textsearch"):
         await maintain_textsearch_index(driver, schema="public", index="some_table", action="compact")  # type: ignore[arg-type]
-    assert not any("SELECT bm25_compact(" in c[0] for c in driver.calls)
+    assert not any(".bm25_compact(" in c[0] for c in driver.calls)
 
 
 async def test_maintain_validates_the_action_and_identifiers_before_any_sql() -> None:
@@ -529,7 +537,7 @@ async def test_maintain_wraps_failures() -> None:
         handlers=[
             (_IS_BM25, [{"ok": 1}]),
             ("bm25_level_counts", [{"lc": []}]),
-            ("SELECT bm25_force_merge(", RuntimeError("could not merge")),
+            (".bm25_force_merge(", RuntimeError("could not merge")),
         ]
     )
 
@@ -572,6 +580,7 @@ async def test_create_builds_a_concurrent_index_on_autocommit() -> None:
     )
     assert db.ddl == [expected]
     assert result.create_sql == expected
+    assert result.table_schema == "public"
     assert result.concurrently is True
     assert result.options == {"text_config": "english"}
 
@@ -662,6 +671,186 @@ async def test_create_wraps_ddl_failures_in_a_typed_error() -> None:
 
 
 # --------------------------------------------------------------------------
+# Hardening found in review (verified against the real extension)
+# --------------------------------------------------------------------------
+
+
+async def test_run_refuses_an_index_on_another_table() -> None:
+    driver = _Driver(handlers=[_META])
+
+    with pytest.raises(TextSearchError, match="is on table 'docs', not 'other'"):
+        await textsearch_run(driver, **{**_RUN, "table": "other"})  # type: ignore[arg-type]
+    assert not any("to_bm25query" in c[0] for c in driver.calls)
+
+
+async def test_run_refuses_a_column_the_index_does_not_cover() -> None:
+    driver = _Driver(handlers=[_META])
+
+    with pytest.raises(TextSearchError, match="covers column"):
+        await textsearch_run(driver, **{**_RUN, "column": "title"})  # type: ignore[arg-type]
+
+
+async def test_run_accepts_an_expression_index_without_plain_columns() -> None:
+    row = {**_INDEX_ROW, "columns": None}
+    driver = _Driver(handlers=[("AND n.nspname = %s", [row]), ("to_bm25query", [_hit_row(-1.0, "a")])])
+
+    result = await textsearch_run(driver, **_RUN)  # type: ignore[arg-type]
+
+    assert len(result.hits) == 1
+
+
+async def test_run_skips_null_distances_instead_of_crashing() -> None:
+    # A NULL document yields a NULL distance (verified on 1.6.0).
+    rows = [_hit_row(-2.0, "a"), {"c_0": None, "distance": None}, _hit_row(-1.0, "b")]
+    driver = _Driver(handlers=[_META, ("to_bm25query", rows)])
+
+    result = await textsearch_run(driver, **_RUN)  # type: ignore[arg-type]
+
+    assert [h.row["body"] for h in result.hits] == ["a", "b"]
+
+
+async def test_run_qualifies_extension_objects_with_the_schema_it_is_installed_in() -> None:
+    class _OtherSchema(_Driver):
+        async def execute_query(self, query: str, *args: Any, **kwargs: Any) -> Any:
+            if _EXT_CHECK in query:
+                self.calls.append(
+                    (query, args[0] if args else kwargs.get("params"), kwargs.get("force_readonly", False))
+                )
+                return [SqlDriver.RowResult(cells={"schema": 'My "Ext"'})]
+            return await super().execute_query(query, *args, **kwargs)
+
+    driver = _OtherSchema(handlers=[_META, ("to_bm25query", [])])
+
+    await textsearch_run(driver, **_RUN)  # type: ignore[arg-type]
+
+    sql = driver.non_probe_calls()[-1][0]
+    assert 'OPERATOR("My ""Ext""".<@>) "My ""Ext""".to_bm25query(%s, %s)' in sql
+
+
+async def test_run_warns_when_the_session_config_differs_from_the_filters() -> None:
+    driver = _Driver(
+        handlers=[
+            _META,
+            ("::text AS q", [{"q": "'x'"}]),
+            ("current_setting('default_text_search_config')", [{"cfg": "pg_catalog.simple"}]),
+            ("to_bm25query", []),
+        ]
+    )
+
+    result = await textsearch_run(driver, **_RUN, tsquery="x")  # type: ignore[arg-type]
+
+    assert len(result.warnings) == 1
+    assert "'pg_catalog.simple'" in result.warnings[0] and "'english'" in result.warnings[0]
+
+
+async def test_run_does_not_warn_when_the_configs_agree() -> None:
+    driver = _Driver(
+        handlers=[
+            _META,
+            ("::text AS q", [{"q": "'x'"}]),
+            ("current_setting('default_text_search_config')", [{"cfg": "pg_catalog.english"}]),
+            ("to_bm25query", []),
+        ]
+    )
+
+    result = await textsearch_run(driver, **_RUN, tsquery="x")  # type: ignore[arg-type]
+
+    assert result.warnings == []
+
+
+async def test_run_quotes_a_mixed_case_index_name_for_the_extension() -> None:
+    # "public.Docs_BM25" fails on 1.6.0 (the name is folded to lower case);
+    # "public"."Docs_BM25" resolves.
+    row = {**_INDEX_ROW, "index": "Docs_BM25"}
+    driver = _Driver(handlers=[("AND n.nspname = %s", [row]), ("to_bm25query", [])])
+
+    result = await textsearch_run(driver, **{**_RUN, "index": "Docs_BM25"})  # type: ignore[arg-type]
+
+    assert driver.non_probe_calls()[-1][1][1] == '"public"."Docs_BM25"'
+    assert result.index == "public.Docs_BM25"
+
+
+async def test_status_notes_when_the_extension_is_installed_but_its_files_are_gone() -> None:
+    status = await get_textsearch_status(_status_driver(available=False))  # type: ignore[arg-type]
+
+    assert (status.installed, status.available) == (True, False)
+    assert "files are missing" in status.notes[0]
+
+
+async def test_maintenance_probes_run_on_the_primary_not_a_replica() -> None:
+    driver = _maintain_driver()
+
+    await maintain_textsearch_index(driver, schema="public", index="docs_bm25", action="compact")  # type: ignore[arg-type]
+
+    # Anything flagged read-only may be routed to a lagging replica.
+    assert driver.probe_calls() and all(readonly is False for _q, _p, readonly in driver.probe_calls())
+    assert driver.call_containing("pg_am")[2] is False
+    assert all(readonly is False for q, _p, readonly in driver.calls if "bm25_level_counts" in q)
+
+
+async def test_maintenance_still_reports_success_when_the_level_counts_cannot_be_read() -> None:
+    driver = _Driver(
+        handlers=[
+            (_IS_BM25, [{"ok": 1}]),
+            ("bm25_level_counts", RuntimeError("connection lost")),
+            (".bm25_spill_index(", [{"r": 4}]),
+        ]
+    )
+
+    result = await maintain_textsearch_index(driver, schema="public", index="docs_bm25", action="spill")  # type: ignore[arg-type]
+
+    assert result.result == 4
+    assert (result.level_counts_before, result.level_counts_after) == ([], [])
+
+
+async def test_create_probes_the_primary() -> None:
+    db = _Database()
+
+    await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    assert db.driver().probe_calls() and all(readonly is False for _q, _p, readonly in db.driver().probe_calls())
+
+
+async def test_a_failed_concurrent_build_says_how_to_clean_up_the_invalid_index() -> None:
+    db = _Database(fail_with=RuntimeError("deadlock detected"))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"invalid": 1}]))
+
+    with pytest.raises(TextSearchError) as excinfo:
+        await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    message = str(excinfo.value)
+    assert "deadlock detected" in message
+    assert "INVALID index named public.docs_bm25" in message
+    assert 'DROP INDEX CONCURRENTLY "public"."docs_bm25"' in message
+
+
+async def test_a_failed_build_without_a_leftover_index_adds_no_hint() -> None:
+    db = _Database(fail_with=RuntimeError("deadlock detected"))
+
+    with pytest.raises(TextSearchError) as excinfo:
+        await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    assert "INVALID" not in str(excinfo.value)
+
+
+async def test_a_failed_non_concurrent_build_does_not_look_for_an_invalid_index() -> None:
+    db = _Database(fail_with=RuntimeError("boom"))
+
+    with pytest.raises(TextSearchError):
+        await create_textsearch_index(db, **_CREATE, concurrently=False)  # type: ignore[arg-type]
+
+    assert not any("indisvalid" in c[0] for c in db.driver().calls)
+
+
+def test_require_untenanted_refuses_when_tenant_roles_are_configured() -> None:
+    require_untenanted(None, ())  # no tenancy: fine
+    with pytest.raises(TextSearchError, match="MCPG_DEFAULT_ROLE"):
+        require_untenanted("tenant_a", ())
+    with pytest.raises(TextSearchError, match="MCPG_ALLOWED_ROLES"):
+        require_untenanted(None, ("tenant_a",))
+
+
+# --------------------------------------------------------------------------
 # Tool registration (through a real MCP session)
 # --------------------------------------------------------------------------
 
@@ -733,3 +922,33 @@ async def test_run_tool_surfaces_a_validation_error_as_a_tool_error() -> None:
 
     assert result.is_error
     assert "limit" in str(result.content)
+
+
+async def test_create_tool_is_refused_when_tenant_roles_are_configured() -> None:
+    settings = load_settings(
+        {
+            "MCPG_DATABASE_URL": _DB,
+            "MCPG_ACCESS_MODE": "unrestricted",
+            "MCPG_ALLOW_DDL": "true",
+            "MCPG_DEFAULT_ROLE": "tenant_a",
+            "MCPG_ALLOWED_ROLES": "tenant_a",
+        }
+    )
+    server = create_server(settings, database=FakeDatabase(FakeRoutingDriver({"pg_extension": [{"schema": "public"}]})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool(
+            "create_textsearch_index",
+            {"schema": "public", "table": "docs", "column": "body", "index_name": "i", "text_config": "english"},
+        )
+
+    assert result.is_error
+    assert "MCPG_DEFAULT_ROLE" in str(result.content)
+
+
+async def test_maintenance_tool_targets_the_primary_only() -> None:
+    server = create_server(_WRITE, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+
+    assert "database" not in tools["maintain_textsearch_index"].input_schema["properties"]
+    assert "database" in tools["get_textsearch_index_stats"].input_schema["properties"]

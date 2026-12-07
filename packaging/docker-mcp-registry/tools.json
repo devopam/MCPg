@@ -1220,7 +1220,7 @@
   },
   {
     "name": "create_textsearch_index",
-    "description": "Build CREATE INDEX [CONCURRENTLY] \u2026 USING bm25 over one column for pg_textsearch and run it on autocommit (CONCURRENTLY cannot run inside a transaction). ``text_config`` is required by the extension (for example 'english'); optional ``k1`` (0.1..10, default 1.2) and ``b`` (0..1, default 0.75) go in the WITH clause. One column only (multi-column bm25 indexes are not supported); expression and partial indexes are not built here \u2014 use run_ddl for those. The rendered SQL is returned in ``create_sql``. Performs DDL \u2014 requires unrestricted mode + MCPG_ALLOW_DDL; pg_textsearch installed. Returns an object with `schema`, `table`, `column`, `index`, `options`, `concurrently`, and `create_sql`.",
+    "description": "Build CREATE INDEX [CONCURRENTLY] \u2026 USING bm25 over one column for pg_textsearch and run it on autocommit (CONCURRENTLY cannot run inside a transaction). ``text_config`` is required by the extension (for example 'english'); optional ``k1`` (0.1..10, default 1.2) and ``b`` (0..1, default 0.75) go in the WITH clause. One column only (multi-column bm25 indexes are not supported); expression and partial indexes are not built here \u2014 use run_ddl for those. If a concurrent build fails it can leave an INVALID index; the error says how to drop it. The rendered SQL is returned in ``create_sql``. Performs DDL \u2014 requires unrestricted mode + MCPG_ALLOW_DDL, and is refused when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set (it runs as the connection login); pg_textsearch installed. Returns an object with `table_schema`, `table`, `column`, `index`, `options`, `concurrently`, and `create_sql`.\n\nExample: `create_textsearch_index(schema='public', table='docs', column='body', index_name='docs_bm25', text_config='english')`",
     "arguments": [
       {
         "name": "b",
@@ -2700,7 +2700,7 @@
   },
   {
     "name": "get_textsearch_index_metadata",
-    "description": "Fetch one pg_textsearch BM25 index (schema.index). Raises when the extension is not installed or no bm25 index has that name. Returns an object with `schema`, `index`, `table`, `columns`, `text_config`, `k1`, `b`, `size_bytes`, `is_partial`, `definition`, and `index_options` (every reloption).",
+    "description": "Fetch one pg_textsearch BM25 index (schema.index). Raises when the extension is not installed or no bm25 index has that name. Returns an object with `table_schema`, `index`, `table`, `columns`, `text_config`, `k1`, `b`, `size_bytes`, `is_partial`, `definition`, and `index_options` (every reloption).\n\nExample: `get_textsearch_index_metadata(schema='public', index='docs_bm25')`",
     "arguments": [
       {
         "name": "database",
@@ -2721,7 +2721,7 @@
   },
   {
     "name": "get_textsearch_index_stats",
-    "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Read-only. Returns an object with `schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.",
+    "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Statistics cover the whole index, including rows that row-level security hides from the caller. Read-only. Returns an object with `table_schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.\n\nExample: `get_textsearch_index_stats(schema='public', index='docs_bm25')`",
     "arguments": [
       {
         "name": "database",
@@ -2742,7 +2742,7 @@
   },
   {
     "name": "get_textsearch_status",
-    "description": "Report whether the pg_textsearch extension (Tiger Data BM25, ``USING bm25``) is available, installed and loaded: versions of the extension and the loaded library, whether it is in shared_preload_libraries (CREATE EXTENSION fails until it is, and a restart is needed), the session's default_text_search_config, the number of BM25 indexes, and caveats (BM25 statistics include rows hidden by row-level security). pg_textsearch and pg_search both register an access method named bm25, so only one can be installed per database. Returns an object with `installed`, `available`, `version`, `library_version`, `preloaded`, `default_text_search_config`, `index_count`, and `notes` (what is missing, if anything).",
+    "description": "Report whether the pg_textsearch extension (Tiger Data BM25, ``USING bm25``) is available, installed and loaded: versions of the extension and the loaded library, whether it is in shared_preload_libraries (CREATE EXTENSION fails until it is, and a restart is needed), the session's default_text_search_config, the number of BM25 indexes, and caveats (BM25 statistics include rows hidden by row-level security). pg_textsearch and pg_search both register an access method named bm25, so only one can be installed per database. Returns an object with `installed`, `available`, `version`, `library_version`, `preloaded`, `default_text_search_config`, `index_count`, and `notes` (what is missing, if anything).\n\nExample: `get_textsearch_status()`",
     "arguments": [
       {
         "name": "database",
@@ -3703,7 +3703,7 @@
   },
   {
     "name": "list_textsearch_indexes",
-    "description": "List every pg_textsearch BM25 index with its text_config, k1, b, size, partial-index flag and full definition (the definition is the only place an expression or WHERE predicate is visible). Returns an empty list when the extension is not installed.",
+    "description": "List every pg_textsearch BM25 index with its text_config, k1, b, size, partial-index flag and full definition (the definition is the only place an expression or WHERE predicate is visible). Returns an empty list when the extension is not installed; otherwise a list of objects with `table_schema`, `index`, `table`, `columns`, `text_config`, `k1`, `b`, `size_bytes`, `is_partial`, `definition`, and `index_options` (every reloption).\n\nExample: `list_textsearch_indexes()`",
     "arguments": [
       {
         "name": "database",
@@ -3871,17 +3871,12 @@
   },
   {
     "name": "maintain_textsearch_index",
-    "description": "Run a pg_textsearch maintenance function on a BM25 index (schema.index). ``action`` is 'compact' (bm25_compact), 'merge' (bm25_force_merge) or 'spill' (bm25_spill_index: flush the in-memory memtable to a segment). A pre-flight confirms the relation really is a bm25 index. Check get_textsearch_index_stats first (``needs_compaction``). Writes index pages. Returns an object with `schema`, `index`, `action`, `function`, `level_counts_before`, `level_counts_after`, and `result`.",
+    "description": "Run a pg_textsearch maintenance function on a BM25 index (schema.index) of the primary database. ``action`` is 'compact' (bm25_compact), 'merge' (bm25_force_merge) or 'spill' (bm25_spill_index: flush the in-memory memtable to a segment). A pre-flight confirms the relation really is a bm25 index. Check get_textsearch_index_stats first (``needs_compaction``). Writes index pages. Returns an object with `table_schema`, `index`, `action`, `function`, `level_counts_before`, `level_counts_after` (best-effort), and `result`.\n\nExample: `maintain_textsearch_index(schema='public', index='docs_bm25', action='compact')`",
     "arguments": [
       {
         "name": "action",
         "type": "string",
         "desc": "Action"
-      },
-      {
-        "name": "database",
-        "type": "string",
-        "desc": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected."
       },
       {
         "name": "index",
@@ -5967,7 +5962,7 @@
   },
   {
     "name": "textsearch_run",
-    "description": "Rank rows with pg_textsearch BM25: ORDER BY column <@> to_bm25query(query, index), optionally filtered by a tsquery (WHERE column @@ <tsquery_mode>(...)). ``query`` is the BM25 ranking text; ``tsquery`` is the boolean filter \u2014 pass the same text for both to state one query that filters and ranks. ``tsquery_mode`` is to_tsquery (default), plainto_tsquery, phraseto_tsquery or websearch_to_tsquery. The filter's text search config defaults to the index's own text_config (the planner only uses the index for the filter when they match); ``text_config`` overrides it. Zero-score rows are dropped. ``columns`` chooses which columns each hit returns (default: the indexed column); ``limit`` is 1..1000. Read-only; every value is a bound parameter. Returns an object with `index`, `query`, `effective_tsquery` (the parsed filter, for repeatable searches), `text_config` (the config used), `limit`, and `hits` (each `score`, larger is better, and `row`).",
+    "description": "Rank rows with pg_textsearch BM25: ORDER BY column <@> to_bm25query(query, index), optionally filtered by a tsquery (WHERE column @@ <tsquery_mode>(...)). ``query`` is the BM25 ranking text; ``tsquery`` is the boolean filter \u2014 pass the same text for both to state one query that filters and ranks. ``tsquery_mode`` is to_tsquery (default), plainto_tsquery, phraseto_tsquery or websearch_to_tsquery. The filter's text search config defaults to the index's own text_config (the planner only uses the index for the filter when they match); ``text_config`` overrides it. Zero-score and NULL rows are dropped. ``table`` and ``column`` must be the ones the index covers. ``columns`` chooses which columns each hit returns (default: the indexed column); ``limit`` is 1..1000. Read-only; every value is a bound parameter. Returns an object with `index`, `query`, `effective_tsquery` (the parsed filter, for repeatable searches), `text_config` (the config used), `limit`, `hits` (each `score`, larger is better, and `row`), and `warnings` (for example when the session's default_text_search_config differs from the filter's).\n\nExample: `textsearch_run(schema='public', table='docs', column='body', index='docs_bm25', query='neonatal jaundice', tsquery='jaundice & neonatal', limit=10)`",
     "arguments": [
       {
         "name": "column",

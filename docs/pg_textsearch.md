@@ -16,10 +16,10 @@ README of any project says. Anything not observed is listed under
 | Extension | pg_textsearch **1.6.0**, built from the upstream `v1.6.0` tag |
 | Server | PostgreSQL **19.0** (Debian, official `postgres:19` image) |
 | Date | 2026-12-07 |
-| Method | Hand-run SQL in a throwaway container, then the same facts re-asserted by `tests/integration/test_pg_textsearch_integration.py` |
+| Method | Hand-run SQL in a throwaway container, then the facts marked **[test]** below re-asserted by `tests/integration/test_pg_textsearch_integration.py` (the others are manual observations) |
 | Data | 5 hand-written rows for semantics; 100,001 random rows (12 words each, 20-word vocabulary) for planner and timing |
 
-Reproduce it (the extension source is built inside the container only):
+Reproduce it (the extension source is built inside the container only). Save this as `Dockerfile`:
 
 ```dockerfile
 FROM postgres:19
@@ -29,11 +29,17 @@ RUN apt-get update \
  && cd /src && make && make install
 ```
 
+then build, start with the library preloaded, and run the tests:
+
 ```bash
-docker run -d --name pgts -e POSTGRES_PASSWORD=pw -p 55441:5432 <image> -c shared_preload_libraries=pg_textsearch
+docker build -t pgts-try .
+docker run -d --name pgts -e POSTGRES_PASSWORD=pw -p 55441:5432 pgts-try -c shared_preload_libraries=pg_textsearch
 MCPG_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:55441/postgres \
   uv run pytest tests/integration/test_pg_textsearch_integration.py -v
 ```
+
+Start a second container **without** `-c shared_preload_libraries=...` to see the
+"library not loaded" behaviour (the integration tests skip cleanly there).
 
 ## Setup: it must be preloaded
 
@@ -78,16 +84,16 @@ CREATE INDEX docs_bm25 ON docs USING bm25 (body) WITH (text_config = 'english');
 
 | Observation | Result |
 |---|---|
-| `text_config` omitted | **Error:** `text_config parameter is required for bm25 indexes` |
+| `text_config` omitted **[test]** | **Error:** `text_config parameter is required for bm25 indexes` |
 | `text_config` unknown (`'nope'`) | Error: `text search configuration "nope" does not exist` |
-| `k1` | Default 1.2. **Valid 0.1 to 10.0**; `0` and `1000` are rejected |
-| `b` | Default 0.75. **Valid 0.0 to 1.0**; `-1` and `2` are rejected |
-| Unknown option (`nonsense=1`) | Error: `unrecognized parameter "nonsense"` |
+| `k1` **[test]** | Default 1.2. **Valid 0.1 to 10.0**; `0` and `1000` are rejected |
+| `b` **[test]** | Default 0.75. **Valid 0.0 to 1.0**; `-1` and `2` are rejected |
+| Unknown option (`nonsense=1`) **[test]** | Error: `unrecognized parameter "nonsense"` |
 | `text_config` / `k1` / `b` in `pg_class.reloptions` | Only options you set appear (`{text_config=english,k1=1.5,b=0.5}`); defaults are not stored |
 | `text[]` column | Works (default operator class) |
 | Explicit `text_bm25_ops` | Works |
-| `CREATE INDEX CONCURRENTLY` | Works |
-| Multi-column `(body, title)` | **Not supported:** `access method "bm25" does not support multicolumn indexes` |
+| `CREATE INDEX CONCURRENTLY` **[test]** | Works |
+| Multi-column `(body, title)` **[test]** | **Not supported:** `access method "bm25" does not support multicolumn indexes` |
 | Expression index `((body \|\| ' ' \|\| title))` | Works |
 | Partial index `WHERE id > 2` | Works |
 | Parallel build | Used on the 100k-row table (`launched 1 of 1 requested workers`) |
@@ -114,8 +120,14 @@ Whether non-matching rows appear depends on the plan:
   distance `0`.
 
 `textsearch_run` therefore drops hits whose distance is not negative.
-An empty query or a stop-word-only query (`'the'`) scores `0` for every row and
-raises no error, so it returns no hits.
+
+* **Raw SQL:** an empty query (`to_bm25query('', ...)`) or a stop-word-only query
+  (`'the'`) scores `0` for every row and raises no error.
+* **The MCPg tool:** rejects an empty or whitespace-only `query` with an error
+  before running anything; a stop-word-only query returns no hits.
+* **NULL documents:** a row whose indexed column is `NULL` gets a `NULL` distance
+  (not `0`), and the index does **not count it**: 5 rows with one `NULL` gave
+  `total_docs: 4` **[test]**. The tool skips `NULL` distances.
 
 ### Naming the index
 
@@ -130,7 +142,23 @@ The second argument of `to_bm25query` is a **text** index name and must resolve:
 | ... with several BM25 indexes on the column | Works, plus `WARNING: multiple BM25 indexes exist on the same column`; pass the name |
 | Index built on a different column | `ERROR: index "i_en" is not on column "title"` |
 
-MCPg always passes the schema-qualified name.
+The extension parses the name as a possibly-quoted qualified name and **folds
+unquoted parts to lower case**: for an index created as `"Docs_BM25"`,
+`to_bm25query('q', 'q.Docs_BM25')` fails (`index "q.Docs_BM25" does not exist`),
+while `q."Docs_BM25"` and `"q"."Docs_BM25"` work. `bm25_force_merge('q.Docs_BM25')`
+likewise looked for `q.docs_bm25`. MCPg therefore always passes both parts quoted
+(`"schema"."index"`) **[test]**.
+
+### Calling the extension safely (`search_path`)
+
+The tool calls the extension's objects **schema-qualified**
+(`"<ext schema>".to_bm25query(...)`, `OPERATOR("<ext schema>".<@>)`), with the schema
+read from `pg_extension`. This matters: with a malicious schema first on
+`search_path`, an unqualified `bm25_level_counts('t.idx'::regclass)` returned
+`{666}` from the attacker's same-named function, while the qualified call returned
+the real counts. The qualified `OPERATOR(...)` form produced the **same plan**
+(`Index Scan` with `Index Cond` and `Order By`) and the same rows as the plain
+operator on the 100k-row table.
 
 ### Filters
 
@@ -160,7 +188,13 @@ On the 100k-row table:
 
 So a filter only uses the index when its text-search config matches the index's
 `text_config`. `textsearch_run` defaults the filter config to the index's own
-`text_config` (read from the catalog); pass `text_config` to override it.
+`text_config` (read from the catalog); pass `text_config` to override it **[test]**.
+
+One consequence to know: in `text_column @@ tsquery` the *document* is tokenized
+with the **session's** `default_text_search_config`, not the index's. When a plan
+uses the index this does not matter; if the planner falls back to a sequential
+scan (small tables) and the session config differs from the index config, matches
+can be missed. `textsearch_run` returns a `warnings` entry when the two differ.
 
 ### `LIMIT`
 
@@ -177,7 +211,7 @@ change immediately, `VACUUM` ran cleanly, and `REINDEX` rebuilt the index with t
 same results. Scores shift slightly as the corpus changes (`-13.96` became
 `-13.32` after one more document), as BM25 statistics are corpus-wide.
 
-### Row-level security
+### Row-level security (manual observation; not covered by the integration test)
 
 The index covers all rows regardless of the querying role: on a 2,000-row table with
 a policy hiding half, the index reported `total_docs: 2000` while the role saw 1,000
@@ -185,6 +219,25 @@ rows. **BM25 statistics (and so scores) include rows the role cannot see.** Hidd
 rows are never returned. The `pg_textsearch.allow_rls` setting defaults to `on`
 ("Allow BM25 indexes on row-level security tables"); toggling it did not change the
 query result in this test.
+
+To reproduce:
+
+```sql
+CREATE ROLE rls_user LOGIN;
+CREATE TABLE s.secret (id serial PRIMARY KEY, owner text, body text);
+INSERT INTO s.secret(owner, body)
+  SELECT CASE WHEN g % 2 = 0 THEN 'alice' ELSE 'bob' END, 'secret zymurgy ' || g FROM generate_series(1, 2000) g;
+CREATE INDEX secret_bm25 ON s.secret USING bm25 (body) WITH (text_config = 'english');
+ALTER TABLE s.secret ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p ON s.secret USING (owner = 'alice');
+GRANT USAGE ON SCHEMA s TO rls_user; GRANT SELECT ON s.secret TO rls_user;
+SET ROLE rls_user;
+SELECT count(*) FROM s.secret;                                   -- 1000 visible rows
+SELECT bm25_summarize_index('"s"."secret_bm25"');                -- total_docs: 2000
+```
+
+`get_textsearch_index_stats` returns that same whole-index summary to any role that
+can call the underlying function, so treat its counts as index-wide, not per-role.
 
 ## Measured performance (indicative only)
 
@@ -241,11 +294,21 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
 | `list_textsearch_indexes` | read | Every BM25 index with `text_config`, `k1`, `b`, size, partial flag, definition |
 | `get_textsearch_index_metadata` | read | One index (`schema.index`) |
 | `get_textsearch_index_stats` | read | Doc count, average length, `k1`/`b`, size, level counts, `needs_compaction`, raw summary |
-| `textsearch_run` | read | Rank by BM25, optional tsquery filter; returns the effective tsquery and config used |
-| `maintain_textsearch_index` | write | `compact` / `merge` / `spill` on a verified bm25 index |
-| `create_textsearch_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | `CREATE INDEX [CONCURRENTLY] ... USING bm25` over one column |
+| `textsearch_run` | read | Rank by BM25, optional tsquery filter; the index must cover the given `table` and `column`; returns the effective tsquery, the config used, and `warnings` |
+| `maintain_textsearch_index` | write | `compact` / `merge` / `spill` on a verified bm25 index; primary only (no `database` argument); probes and level counts run on the primary, and the before/after counts are best-effort |
+| `create_textsearch_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | `CREATE INDEX [CONCURRENTLY] ... USING bm25` over one column; **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set** (it runs as the connection login); a failed concurrent build can leave an `INVALID` index and the error says how to drop it |
 
 `enable_extension('pg_textsearch')` works once the library is preloaded.
+
+## Deliberately out of scope here
+
+* **Expression and partial indexes** are not built by `create_textsearch_index`
+  (they work in PostgreSQL, see above): accepting raw SQL fragments in a DDL helper
+  would widen the injection surface. Use `run_ddl`.
+* **`hybrid_bm25_vector_search`** still targets `pg_search` only; a pg_textsearch leg
+  is tracked in issue #382.
+* **`audit_database` / `describe_self`** do not yet surface pg_textsearch's preload
+  state; `get_textsearch_status` does.
 
 ## Not verified
 

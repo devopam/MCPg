@@ -382,8 +382,8 @@
         "create_sql",
         "index",
         "options",
-        "schema",
-        "table"
+        "table",
+        "table_schema"
       ],
       "kind": "scalar"
     },
@@ -936,9 +936,9 @@
         "index_options",
         "is_partial",
         "k1",
-        "schema",
         "size_bytes",
         "table",
+        "table_schema",
         "text_config"
       ],
       "kind": "scalar"
@@ -952,9 +952,9 @@
         "k1",
         "level_counts",
         "needs_compaction",
-        "schema",
         "size_bytes",
         "summary",
+        "table_schema",
         "total_docs"
       ],
       "kind": "scalar"
@@ -1523,9 +1523,9 @@
         "index_options",
         "is_partial",
         "k1",
-        "schema",
         "size_bytes",
         "table",
+        "table_schema",
         "text_config"
       ],
       "kind": "list"
@@ -1604,7 +1604,7 @@
         "level_counts_after",
         "level_counts_before",
         "result",
-        "schema"
+        "table_schema"
       ],
       "kind": "scalar"
     },
@@ -2319,7 +2319,8 @@
         "index",
         "limit",
         "query",
-        "text_config"
+        "text_config",
+        "warnings"
       ],
       "kind": "scalar"
     },

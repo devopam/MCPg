@@ -110,7 +110,7 @@ _TOOL_ROWS: list[tuple[str, list[str], str]] = [
     (
         "pg_textsearch (Tiger Data BM25)",
         ["_register_pg_textsearch_reads", "_register_pg_textsearch_writes", "_register_pg_textsearch_ddl"],
-        "read / **DDL**",
+        "read / **WRITE** / **DDL**",
     ),
     (
         "Apache AGE graph + Cypher",

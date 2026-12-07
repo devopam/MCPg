@@ -1,4 +1,4 @@
-"""pg_textsearch integration: BM25 index introspection, search, and DDL.
+"""pg_textsearch integration: BM25 index introspection, search, DDL, and maintenance.
 
 `pg_textsearch <https://github.com/timescale/pg_textsearch>`_ (Tiger Data,
 PostgreSQL licence) is a PostgreSQL extension that adds a BM25 index access
@@ -8,11 +8,13 @@ method (``USING bm25``), the ranking operator ``<@>`` and the
 so a database can hold only one of them. Every function here therefore checks
 that **pg_textsearch** is installed before it trusts a ``bm25`` index.
 
-* :func:`get_textsearch_status` — installed? version? preloaded? plus the
+* :func:`get_textsearch_status` — available? installed? loaded? plus the
   documented caveats.
 * :func:`list_textsearch_indexes`, :func:`get_textsearch_index_metadata` —
   catalog-level introspection (``pg_index`` / ``pg_class`` / ``pg_am``); no
   upstream SQL function is called, so these cannot drift from the extension.
+* :func:`get_textsearch_index_stats`, :func:`maintain_textsearch_index` — the
+  ``bm25_*`` observability and maintenance functions.
 * :func:`textsearch_run` — ``WHERE col @@ <tsquery>`` filter plus
   ``ORDER BY col <@> to_bm25query(...)`` ranking. Returns scores (the negated
   ``<@>`` distance) and the effective tsquery text, so a caller can record the
@@ -36,10 +38,30 @@ Behaviour verified against pg_textsearch 1.6.0 on PostgreSQL 19.0 (see
 * A filter's text-search config must equal the index's ``text_config`` for the
   planner to push the tsquery into the index; :func:`textsearch_run` therefore
   defaults it from the index.
-* The index name passed to ``to_bm25query`` must resolve (schema-qualify it).
+* The index name passed to ``to_bm25query`` and the ``bm25_*`` functions is
+  parsed as a possibly-quoted qualified name, so each part is quoted (a
+  mixed-case index name fails unquoted).
 * Scores are negative distances; a seq-scan plan on a small table also returns
-  non-matching rows with distance 0, which :func:`textsearch_run` drops.
+  non-matching rows with distance 0, and a NULL document yields a NULL
+  distance. :func:`textsearch_run` drops both.
 * BM25 corpus statistics include rows hidden by row-level security.
+
+**Security posture.**
+
+* Every schema / table / column / index name is validated by
+  :func:`mcpg.identifiers.ensure_identifier` and quoted with doubled quotes; the
+  query text, tsquery, text-search config and limit are bound parameters.
+  ``text_config`` is additionally restricted to a configuration-name pattern
+  because DDL cannot bind it.
+* Extension objects are called **schema-qualified** (the schema is read from
+  ``pg_extension``), so a same-named function or operator in an earlier
+  ``search_path`` schema cannot hijack a call.
+* Reads run in a read-only transaction. :func:`maintain_textsearch_index`
+  needs the WRITE tier and first confirms the relation is a ``bm25`` index.
+  :func:`create_textsearch_index` needs ``unrestricted`` mode plus
+  ``MCPG_ALLOW_DDL`` and is refused when tenant roles are configured, because
+  it runs on an autocommit connection as the pool login (see
+  :func:`require_untenanted`). DDL and maintenance probes run on the primary.
 
 The module is named ``pg_textsearch`` (not ``textsearch``) because
 :mod:`mcpg.textsearch` already holds the built-in fuzzy / full-text / vector /
@@ -55,7 +77,6 @@ from typing import Any
 
 from mcpg.database import Database
 from mcpg.errors import MCPgError
-from mcpg.extensions import extension_installed
 from mcpg.identifiers import IdentifierError, ensure_identifier
 from mcpg.sql import SqlDriver
 
@@ -72,10 +93,27 @@ _TABLE_ALIAS = "t"
 # Bounds the extension enforces on the BM25 parameters (verified on 1.6.0).
 _K1_MIN = 0.1
 _K1_MAX = 10.0
+_EXTENSION_SCHEMA_SQL = (
+    "SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = %s"
+)
 
 
 class TextSearchError(MCPgError):
     """Raised when a pg_textsearch operation cannot complete."""
+
+
+def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...]) -> None:
+    """Refuse DDL when tenant roles are configured.
+
+    :func:`create_textsearch_index` runs on an autocommit pool connection as
+    the connection login, which would bypass the per-role privilege separation
+    that ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
+    """
+    if default_role is not None or allowed_roles:
+        raise TextSearchError(
+            "create_textsearch_index is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: "
+            "it runs as the connection login and would bypass per-role privilege separation"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +125,7 @@ class TextSearchError(MCPgError):
 class TextSearchIndexInfo:
     """A pg_textsearch BM25 index and the options the catalog reports for it."""
 
-    schema: str
+    table_schema: str
     index: str
     table: str
     columns: list[str] = field(default_factory=list)
@@ -135,13 +173,14 @@ class TextSearchResult:
     text_config: str | None
     limit: int
     hits: list[TextSearchHit] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class TextSearchIndexStats:
     """Corpus and storage statistics for one BM25 index."""
 
-    schema: str
+    table_schema: str
     index: str
     total_docs: int | None = None
     avg_doc_len: float | None = None
@@ -158,7 +197,7 @@ class TextSearchIndexStats:
 class MaintainTextSearchIndexResult:
     """What :func:`maintain_textsearch_index` ran."""
 
-    schema: str
+    table_schema: str
     index: str
     action: str
     function: str
@@ -171,7 +210,7 @@ class MaintainTextSearchIndexResult:
 class CreateTextSearchIndexResult:
     """What :func:`create_textsearch_index` built."""
 
-    schema: str
+    table_schema: str
     table: str
     column: str
     index: str
@@ -200,6 +239,15 @@ def _quote_ident(name: str) -> str:
 def _quote_literal(text: str) -> str:
     """Quote a string literal the way ``format('%L')`` would."""
     return "'" + text.replace("'", "''") + "'"
+
+
+def _index_ref(schema: str, index: str) -> str:
+    """The qualified, quoted index name the extension's functions parse as text.
+
+    The extension folds an unquoted name to lower case, so ``public.Docs_BM25``
+    fails while ``"public"."Docs_BM25"`` resolves (verified on 1.6.0).
+    """
+    return f"{_quote_ident(schema)}.{_quote_ident(index)}"
 
 
 def _validate_limit(value: int) -> None:
@@ -290,7 +338,7 @@ def _info_from_row(cells: dict[str, Any]) -> TextSearchIndexInfo:
     options = _parse_reloptions(cells.get("reloptions"))
     text_config = options.get("text_config")
     return TextSearchIndexInfo(
-        schema=cells["schema"],
+        table_schema=cells["schema"],
         index=cells["index"],
         table=cells["table"],
         columns=_columns_from_cell(cells.get("columns")),
@@ -304,6 +352,24 @@ def _info_from_row(cells: dict[str, Any]) -> TextSearchIndexInfo:
     )
 
 
+async def _extension_schema(driver: SqlDriver, *, on_primary: bool = False) -> str | None:
+    """The schema pg_textsearch is installed in, or ``None`` if it is not installed.
+
+    With ``on_primary`` the probe is not flagged read-only, so a replica-routing
+    driver sends it to the primary; DDL and maintenance must not trust a
+    replica that may lag behind.
+    """
+    rows = await driver.execute_query(_EXTENSION_SCHEMA_SQL, params=[_EXTENSION], force_readonly=not on_primary)
+    return str(rows[0].cells["schema"]) if rows else None
+
+
+async def _require_extension_schema(driver: SqlDriver, *, on_primary: bool = False) -> str:
+    schema = await _extension_schema(driver, on_primary=on_primary)
+    if schema is None:
+        raise TextSearchError("pg_textsearch extension is not installed in this database")
+    return schema
+
+
 # ---------------------------------------------------------------------------
 # Read helpers
 # ---------------------------------------------------------------------------
@@ -311,7 +377,7 @@ def _info_from_row(cells: dict[str, Any]) -> TextSearchIndexInfo:
 
 async def list_textsearch_indexes(driver: SqlDriver) -> list[TextSearchIndexInfo]:
     """List every pg_textsearch BM25 index; empty when the extension is absent."""
-    if not await extension_installed(driver, _EXTENSION):
+    if await _extension_schema(driver) is None:
         return []
     rows = await driver.execute_query(_LIST_INDEXES_SQL, force_readonly=True)
     return [_info_from_row(row.cells) for row in rows or []]
@@ -326,8 +392,7 @@ async def get_textsearch_index_metadata(driver: SqlDriver, schema: str, index: s
     """
     _validate_identifier(schema, "schema")
     _validate_identifier(index, "index")
-    if not await extension_installed(driver, _EXTENSION):
-        raise TextSearchError("pg_textsearch extension is not installed in this database")
+    await _require_extension_schema(driver)
     rows = await driver.execute_query(_FETCH_ONE_INDEX_SQL, params=[schema, index], force_readonly=True)
     if not rows:
         raise TextSearchError(f"no pg_textsearch (bm25) index named {schema}.{index}")
@@ -389,6 +454,8 @@ async def get_textsearch_status(driver: SqlDriver) -> TextSearchStatus:
         "BM25 corpus statistics include rows hidden by row-level security.",
         "A filter's text-search config must equal the index's text_config for the tsquery to use the index.",
     ]
+    if not available:
+        notes.insert(0, "The extension is installed but its files are missing from the server; reinstall the package.")
     if lib_version is None:
         notes.insert(0, "The extension is installed but its library is not loaded; add it to shared_preload_libraries.")
     elif lib_version != version:
@@ -400,7 +467,7 @@ async def get_textsearch_status(driver: SqlDriver) -> TextSearchStatus:
     index_count = (_maybe_int(count_rows[0].cells["n"]) or 0) if count_rows else 0
     return TextSearchStatus(
         installed=True,
-        available=True,
+        available=available,
         version=version,
         library_version=lib_version,
         preloaded=preloaded,
@@ -443,6 +510,15 @@ def _validate_run_arguments(
     return select_columns
 
 
+def _check_index_matches(info: TextSearchIndexInfo, *, table: str, column: str) -> None:
+    """Refuse to rank ``table.column`` with an index that does not cover it."""
+    if info.table != table:
+        raise TextSearchError(f"index {info.table_schema}.{info.index} is on table {info.table!r}, not {table!r}")
+    # An expression index has no plain columns to compare, so only check when there are some.
+    if info.columns and column not in info.columns:
+        raise TextSearchError(f"index {info.table_schema}.{info.index} covers column(s) {info.columns}, not {column!r}")
+
+
 async def textsearch_run(
     driver: SqlDriver,
     *,
@@ -461,12 +537,14 @@ async def textsearch_run(
 
     Builds::
 
-        SELECT t."<c>"..., t."<column>" <@> to_bm25query(%s, %s) AS distance
+        SELECT t."<c>"..., t."<column>" OPERATOR(<ext>.<@>) <ext>.to_bm25query(%s, %s) AS distance
         FROM "<schema>"."<table>" AS t
         [WHERE t."<column>" @@ <tsquery_mode>(<config>, %s)]
-        ORDER BY t."<column>" <@> to_bm25query(%s, %s)
+        ORDER BY t."<column>" OPERATOR(<ext>.<@>) <ext>.to_bm25query(%s, %s)
         LIMIT %s
 
+    where ``<ext>`` is the schema pg_textsearch is installed in (so a
+    same-named object earlier on ``search_path`` cannot be called instead).
     ``query`` is the BM25 ranking input; ``tsquery`` (when given) is the
     boolean filter. Passing the same text for both states one query that is
     both filter and ranking. The filter's text-search config defaults to the
@@ -476,13 +554,19 @@ async def textsearch_run(
     value is a bound parameter and every identifier is validated and quoted;
     the transaction is read-only.
 
-    Hits with a zero score are dropped: the index scan returns only matching
-    documents, but a seq-scan plan (small tables) also yields non-matching
-    rows with distance 0.
+    Hits with a zero or NULL score are dropped: the index scan returns only
+    matching documents, but a seq-scan plan (small tables) also yields
+    non-matching rows with distance 0, and a NULL document yields NULL.
+
+    ``warnings`` is non-empty when the session's ``default_text_search_config``
+    differs from the filter's config: ``text @@ tsquery`` tokenizes the document
+    with the session config, so a sequential-scan plan could then miss matches
+    that the index scan finds.
 
     Raises:
-        TextSearchError: extension missing, no such index, invalid arguments,
-            the tsquery does not parse, or the search fails.
+        TextSearchError: extension missing, no such index, the index does not
+            cover the table and column, invalid arguments, the tsquery does
+            not parse, or the search fails.
     """
     select_columns = _validate_run_arguments(
         schema=schema,
@@ -496,22 +580,25 @@ async def textsearch_run(
         columns=columns,
         limit=limit,
     )
-    if not await extension_installed(driver, _EXTENSION):
-        raise TextSearchError("pg_textsearch extension is not installed in this database")
+    ext_schema = await _require_extension_schema(driver)
 
     # Resolving the index up front gives a clear error for a wrong name and
     # supplies the config the filter must use.
     info = await get_textsearch_index_metadata(driver, schema, index)
+    _check_index_matches(info, table=table, column=column)
     config = text_config or info.text_config
 
+    ext = _quote_ident(ext_schema)
     alias = _TABLE_ALIAS
     target = f"{alias}.{_quote_ident(column)}"
     qualified_table = f"{_quote_ident(schema)}.{_quote_ident(table)}"
-    index_ref = f"{schema}.{index}"
+    index_ref = _index_ref(schema, index)
+    rank = f"{target} OPERATOR({ext}.<@>) {ext}.to_bm25query(%s, %s)"
 
     effective: str | None = None
     where_sql = ""
     where_params: list[Any] = []
+    warnings: list[str] = []
     if tsquery is not None:
         if config is not None:
             tsquery_call = f"{tsquery_mode}(%s::regconfig, %s)"
@@ -528,33 +615,55 @@ async def textsearch_run(
         effective = str(preview[0].cells["q"]) if preview else None
         where_sql = f"WHERE {target} @@ {tsquery_call} "
         where_params = tsquery_params
+        warnings = await _config_warnings(driver, config)
 
     projection = ", ".join(
         f"{alias}.{_quote_ident(name)} AS {_quote_ident('c_' + str(i))}" for i, name in enumerate(select_columns)
     )
     sql = (
-        f"SELECT {projection}, {target} <@> to_bm25query(%s, %s) AS distance "
-        f"FROM {qualified_table} AS {alias} "
-        f"{where_sql}"
-        f"ORDER BY {target} <@> to_bm25query(%s, %s) "
-        f"LIMIT %s"
+        f"SELECT {projection}, {rank} AS distance FROM {qualified_table} AS {alias} {where_sql}ORDER BY {rank} LIMIT %s"
     )
     params: list[Any] = [query, index_ref, *where_params, query, index_ref, limit]
     try:
         rows = await driver.execute_query(sql, params=params, force_readonly=True)
     except Exception as exc:
         raise TextSearchError(f"search failed: {exc}") from exc
-    hits = [
-        TextSearchHit(
-            score=-float(row.cells["distance"]),
-            row={name: row.cells[f"c_{i}"] for i, name in enumerate(select_columns)},
+    hits: list[TextSearchHit] = []
+    for row in rows or []:
+        distance = row.cells["distance"]
+        if distance is None or float(distance) >= 0:
+            continue
+        hits.append(
+            TextSearchHit(
+                score=-float(distance),
+                row={name: row.cells[f"c_{i}"] for i, name in enumerate(select_columns)},
+            )
         )
-        for row in rows or []
-        if float(row.cells["distance"]) < 0
-    ]
     return TextSearchResult(
-        index=index_ref, query=query, effective_tsquery=effective, text_config=config, limit=limit, hits=hits
+        index=f"{schema}.{index}",
+        query=query,
+        effective_tsquery=effective,
+        text_config=config,
+        limit=limit,
+        hits=hits,
+        warnings=warnings,
     )
+
+
+async def _config_warnings(driver: SqlDriver, config: str | None) -> list[str]:
+    """Warn when the session's default text-search config differs from the filter's."""
+    if config is None:
+        return []
+    rows = await driver.execute_query(
+        "SELECT current_setting('default_text_search_config') AS cfg", force_readonly=True
+    )
+    session = str(rows[0].cells["cfg"]) if rows and rows[0].cells.get("cfg") is not None else None
+    if session is None or session.split(".")[-1] == config.split(".")[-1]:
+        return []
+    return [
+        f"The session's default_text_search_config is {session!r} but the filter uses {config!r}. A sequential-scan "
+        "plan tokenizes documents with the session config and can miss matches the index scan would find."
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -577,9 +686,9 @@ def _summary_number(text: str, key: str) -> float | None:
     return _maybe_float(match.group(1)) if match else None
 
 
-async def _level_counts(driver: SqlDriver, qualified: str) -> list[int]:
+async def _level_counts(driver: SqlDriver, ext: str, ref: str, *, on_primary: bool = False) -> list[int]:
     rows = await driver.execute_query(
-        "SELECT bm25_level_counts(%s::regclass) AS lc", params=[qualified], force_readonly=True
+        f"SELECT {ext}.bm25_level_counts(%s::regclass) AS lc", params=[ref], force_readonly=not on_primary
     )
     raw = rows[0].cells["lc"] if rows else None
     return [int(v) for v in raw] if isinstance(raw, list) else []
@@ -590,27 +699,30 @@ async def get_textsearch_index_stats(driver: SqlDriver, schema: str, index: str)
 
     Wraps ``bm25_summarize_index``, ``bm25_level_counts`` and
     ``bm25_needs_compaction``; the raw summary text is kept in ``summary``.
+    Like the scores, these statistics cover the whole index, including rows a
+    row-level-security policy hides from the calling role.
     """
     info = await get_textsearch_index_metadata(driver, schema, index)
-    qualified = f"{_quote_ident(schema)}.{_quote_ident(index)}"
+    ext = _quote_ident(await _require_extension_schema(driver))
+    ref = _index_ref(schema, index)
     summary_rows = await driver.execute_query(
-        "SELECT bm25_summarize_index(%s) AS s", params=[f"{schema}.{index}"], force_readonly=True
+        f"SELECT {ext}.bm25_summarize_index(%s) AS s", params=[ref], force_readonly=True
     )
     summary = str(summary_rows[0].cells["s"]) if summary_rows else ""
     compaction_rows = await driver.execute_query(
-        "SELECT bm25_needs_compaction(%s::regclass) AS n", params=[qualified], force_readonly=True
+        f"SELECT {ext}.bm25_needs_compaction(%s::regclass) AS n", params=[ref], force_readonly=True
     )
     needs = compaction_rows[0].cells["n"] if compaction_rows else None
     total_docs = _summary_number(summary, "total_docs")
     return TextSearchIndexStats(
-        schema=schema,
+        table_schema=schema,
         index=index,
         total_docs=int(total_docs) if total_docs is not None else None,
         avg_doc_len=_summary_number(summary, "avg_doc_len"),
         k1=_summary_number(summary, "k1"),
         b=_summary_number(summary, "b"),
         size_bytes=info.size_bytes,
-        level_counts=await _level_counts(driver, qualified),
+        level_counts=await _level_counts(driver, ext, ref),
         needs_compaction=bool(needs) if needs is not None else None,
         summary=summary,
     )
@@ -625,35 +737,39 @@ async def maintain_textsearch_index(
     or ``spill`` (``bm25_spill_index``: flush the in-memory memtable to a
     segment). A pre-flight confirms the named relation really is a ``bm25``
     index, so the call cannot be used to run these functions on arbitrary
-    relations.
+    relations. The extension probe, the pre-flight and the level counts are not
+    flagged read-only, so a replica-routing driver runs them on the primary
+    together with the maintenance call itself. The level counts are best-effort:
+    if reading them fails after the action succeeded, the action's result is
+    still returned.
 
     Raises:
-        TextSearchError: unknown action, extension missing, or the relation is
-            not a pg_textsearch index.
+        TextSearchError: unknown action, extension missing, the relation is
+            not a pg_textsearch index, or the maintenance function fails.
     """
     _validate_identifier(schema, "schema")
     _validate_identifier(index, "index")
     if action not in _MAINTENANCE_FUNCTIONS:
         raise TextSearchError(f"action must be one of {sorted(_MAINTENANCE_FUNCTIONS)}; got {action!r}")
-    if not await extension_installed(driver, _EXTENSION):
-        raise TextSearchError("pg_textsearch extension is not installed in this database")
-    preflight = await driver.execute_query(_ASSERT_BM25_SQL, params=[schema, index], force_readonly=True)
+    ext = _quote_ident(await _require_extension_schema(driver, on_primary=True))
+    preflight = await driver.execute_query(_ASSERT_BM25_SQL, params=[schema, index], force_readonly=False)
     if not preflight:
         raise TextSearchError(f"{schema}.{index} is not a pg_textsearch (bm25) index")
 
     function = _MAINTENANCE_FUNCTIONS[action]
-    qualified = f"{_quote_ident(schema)}.{_quote_ident(index)}"
-    before = await _level_counts(driver, qualified)
+    ref = _index_ref(schema, index)
+    before = await _best_effort_level_counts(driver, ext, ref)
     argument = "%s::regclass" if action == "compact" else "%s"
-    value = qualified if action == "compact" else f"{schema}.{index}"
     try:
-        rows = await driver.execute_query(f"SELECT {function}({argument}) AS r", params=[value], force_readonly=False)
+        rows = await driver.execute_query(
+            f"SELECT {ext}.{function}({argument}) AS r", params=[ref], force_readonly=False
+        )
     except Exception as exc:
         raise TextSearchError(f"{function} failed: {exc}") from exc
     result = rows[0].cells["r"] if rows else None
-    after = await _level_counts(driver, qualified)
+    after = await _best_effort_level_counts(driver, ext, ref)
     return MaintainTextSearchIndexResult(
-        schema=schema,
+        table_schema=schema,
         index=index,
         action=action,
         function=function,
@@ -663,9 +779,36 @@ async def maintain_textsearch_index(
     )
 
 
+async def _best_effort_level_counts(driver: SqlDriver, ext: str, ref: str) -> list[int]:
+    try:
+        return await _level_counts(driver, ext, ref, on_primary=True)
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------------------
 # DDL
 # ---------------------------------------------------------------------------
+
+
+async def _invalid_index_hint(database: Database, schema: str, index: str) -> str:
+    """Describe a leftover INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort)."""
+    try:
+        rows = await database.driver().execute_query(
+            "SELECT 1 AS invalid FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = %s AND c.relname = %s AND NOT ix.indisvalid",
+            params=[schema, index],
+            force_readonly=False,
+        )
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    return (
+        f" An INVALID index named {schema}.{index} was left behind; drop it (DROP INDEX CONCURRENTLY "
+        f"{_index_ref(schema, index)}) before retrying."
+    )
 
 
 async def create_textsearch_index(
@@ -686,7 +829,9 @@ async def create_textsearch_index(
     USING bm25 ("<column>") WITH (text_config = '<cfg>' [, k1 = <k1>] [, b = <b>])``
     and runs it on an autocommit connection (``CREATE INDEX CONCURRENTLY``
     cannot run inside a transaction block). The rendered SQL is returned in
-    ``create_sql`` for auditability.
+    ``create_sql`` for auditability. If a concurrent build fails it can leave an
+    INVALID index behind; the error says so and how to drop it (nothing is
+    dropped automatically).
 
     Raises:
         TextSearchError: extension missing, an argument is invalid, or the
@@ -711,24 +856,24 @@ async def create_textsearch_index(
         if isinstance(b, bool) or number_b is None or not 0.0 <= number_b <= 1.0:
             raise TextSearchError(f"b must be between 0 and 1; got {b!r}")
         options["b"] = number_b
-    if not await extension_installed(database.driver(), _EXTENSION):
+    if await _extension_schema(database.driver(), on_primary=True) is None:
         raise TextSearchError("pg_textsearch extension is not installed; call enable_extension('pg_textsearch') first")
 
     rendered = ", ".join(
         f"{key} = {_quote_literal(value) if isinstance(value, str) else repr(value)}" for key, value in options.items()
     )
-    with_clause = f" WITH ({rendered})"
     sql = (
         f"CREATE INDEX{' CONCURRENTLY' if concurrently else ''} {_quote_ident(index)} "
         f"ON {_quote_ident(schema)}.{_quote_ident(table)} "
-        f"USING {_ACCESS_METHOD} ({_quote_ident(column)}){with_clause}"
+        f"USING {_ACCESS_METHOD} ({_quote_ident(column)}) WITH ({rendered})"
     )
     try:
         await database.run_unmanaged(sql)
     except Exception as exc:
-        raise TextSearchError(f"CREATE INDEX failed: {exc}") from exc
+        hint = await _invalid_index_hint(database, schema, index) if concurrently else ""
+        raise TextSearchError(f"CREATE INDEX failed: {exc}.{hint}") from exc
     return CreateTextSearchIndexResult(
-        schema=schema,
+        table_schema=schema,
         table=table,
         column=column,
         index=index,
@@ -753,5 +898,6 @@ __all__ = [
     "get_textsearch_status",
     "list_textsearch_indexes",
     "maintain_textsearch_index",
+    "require_untenanted",
     "textsearch_run",
 ]
