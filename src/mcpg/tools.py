@@ -1400,7 +1400,8 @@ def _register_vector_tuning(server: MCPServer[AppContext]) -> None:  # noqa: C90
             "Measure recall@k of an existing pgvector index against a brute-force "
             "ground truth (function-form distance, which pgvector documents as "
             "non-indexed). Returns the mean overlap over a sample of rows from the "
-            "table. Requires the vector extension."
+            "table. Requires the vector extension. For a turbovec index use "
+            "turbovec_recall_at_k."
         ),
     )
     async def vector_recall_at_k(
@@ -3708,7 +3709,8 @@ def _register_health(server: MCPServer[AppContext]) -> None:  # noqa: C901
         description=_with_example(
             "Find the rows nearest to a query vector by pgvector distance "
             "(metric: l2, cosine, or inner_product). Reports available=false "
-            "if the pgvector extension is not installed.",
+            "if the pgvector extension is not installed. For a "
+            "turbovec.vector column use turbovec_search instead.",
             "vector_search(schema='public', table='docs', column='embedding', "
             "query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)",
         ),
@@ -4241,7 +4243,9 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
             "k1/b, on-disk size, the segment count per compaction level, and "
             "whether compaction is due. The full upstream summary text is kept "
             "in ``summary``. Statistics cover the whole index, including rows "
-            "that row-level security hides from the caller. Read-only. "
+            "that row-level security hides from the caller, so the tool is "
+            "refused on the primary database when MCPG_DEFAULT_ROLE / "
+            "MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. "
             "Returns an object with `table_schema`, `index`, `total_docs`, "
             "`avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, "
             "`needs_compaction`, and `summary`.",
@@ -4251,6 +4255,17 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
     async def get_textsearch_index_stats(
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_textsearch.TextSearchIndexStats:
+        settings = ctx.request_context.lifespan_context.settings
+        if not ctx.request_context.lifespan_context.database.is_secondary(
+            database
+        ):  # a secondary applies no tenant roles
+            pg_textsearch.require_untenanted(
+                settings.default_role,
+                settings.allowed_roles,
+                "get_textsearch_index_stats",
+                "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+                oidc_role_claim=settings.oidc_role_claim,
+            )
         return await pg_textsearch.get_textsearch_index_stats(_driver(ctx, database), schema, index)
 
     @server.tool(
@@ -4305,6 +4320,63 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
             text_config=text_config,
             columns=columns,
             limit=limit,
+        )
+
+    @server.tool(
+        name="hybrid_textsearch_vector_search",
+        description=_with_example(
+            "Fuse a pg_textsearch BM25 ranking and a pgvector ranking with "
+            "Reciprocal Rank Fusion. The BM25 leg ranks ``column`` with "
+            "<@> and to_bm25query (matching rows only); the vector leg orders "
+            "``vector_column`` (a pgvector vector) by ``distance_op`` "
+            "('<=>' cosine, '<->' L2, '<#>' negative inner product, '<+>' L1) "
+            "and skips NULL vectors. Each leg keeps its best ``per_leg_limit`` "
+            "rows; a row scores sum(weight / (k + rank)) over the legs it "
+            "appears in. ``key_field`` identifies rows across legs and should be "
+            "unique. Defaults: k=60, equal weights, per_leg_limit=20. Needs "
+            "pg_textsearch and pgvector; ``table`` and ``column`` must be the "
+            "ones the BM25 index covers. Read-only; every value is a bound "
+            "parameter. Returns a list of {id, score, bm25_rank, vector_rank}; "
+            "a rank is null when the row appeared in only one leg.",
+            "hybrid_textsearch_vector_search(schema='public', table='docs', column='body', "
+            "index='docs_bm25', key_field='id', vector_column='emb', query_text='neonatal jaundice', "
+            "query_vector=[0.1, 0.2, 0.3], final_limit=10)",
+        ),
+    )
+    async def hybrid_textsearch_vector_search(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        index: str,
+        key_field: str,
+        vector_column: str,
+        query_text: str,
+        query_vector: list[float],
+        distance_op: str = "<=>",
+        k: int = pg_textsearch.RRF_DEFAULT_K,
+        bm25_weight: float = 1.0,
+        vector_weight: float = 1.0,
+        per_leg_limit: int = pg_textsearch.HYBRID_DEFAULT_PER_LEG_LIMIT,
+        final_limit: int = 10,
+        database: _DatabaseArg = None,
+    ) -> list[pg_textsearch.TextSearchHybridHit]:
+        return await pg_textsearch.hybrid_textsearch_vector_search(
+            _driver(ctx, database),
+            schema=schema,
+            table=table,
+            column=column,
+            index=index,
+            key_field=key_field,
+            vector_column=vector_column,
+            query_text=query_text,
+            query_vector=query_vector,
+            distance_op=distance_op,
+            k=k,
+            bm25_weight=bm25_weight,
+            vector_weight=vector_weight,
+            per_leg_limit=per_leg_limit,
+            final_limit=final_limit,
         )
 
 
@@ -4370,7 +4442,9 @@ def _register_pg_textsearch_ddl(server: MCPServer[AppContext]) -> None:
         concurrently: bool = True,
     ) -> pg_textsearch.CreateTextSearchIndexResult:
         settings = ctx.request_context.lifespan_context.settings
-        pg_textsearch.require_untenanted(settings.default_role, settings.allowed_roles)
+        pg_textsearch.require_untenanted(
+            settings.default_role, settings.allowed_roles, oidc_role_claim=settings.oidc_role_claim
+        )
         database = ctx.request_context.lifespan_context.database
         try:
             return await pg_textsearch.create_textsearch_index(
@@ -4450,7 +4524,11 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
             "is degraded and the estimated slowdown, the vector and slot "
             "counts, whether they match, tombstone density, and corruption "
             "flags. Deleting rows did not mark an index degraded in testing; "
-            "REINDEX reclaims space and refreshes the counts. Read-only. "
+            "REINDEX reclaims space and refreshes the counts. The figures cover "
+            "the whole index, including rows that row-level security hides, so "
+            "the tool is refused on the primary database when "
+            "MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is "
+            "set. Read-only. "
             "Returns an object with `table_schema`, `index`, `degraded`, "
             "`lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, "
             "`recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, "
@@ -4461,6 +4539,17 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
     async def get_turbovec_index_health(
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_turbovec.TurboVecIndexHealth:
+        settings = ctx.request_context.lifespan_context.settings
+        if not ctx.request_context.lifespan_context.database.is_secondary(
+            database
+        ):  # a secondary applies no tenant roles
+            pg_turbovec.require_untenanted(
+                settings.default_role,
+                settings.allowed_roles,
+                "get_turbovec_index_health",
+                "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+                oidc_role_claim=settings.oidc_role_claim,
+            )
         return await pg_turbovec.get_turbovec_index_health(_driver(ctx, database), schema, index)
 
     @server.tool(
@@ -4531,6 +4620,67 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
             ),
         )
 
+    @server.tool(
+        name="turbovec_recall_at_k",
+        description=_with_example(
+            "Measure recall@k of a turbovec index against an exact scan, "
+            "with the tuning you pass. Samples ``sample_size`` rows (1..100, in "
+            "``id_column`` order), uses each row's own vector as a query, runs "
+            "the top-k through the index (with ``oversample`` / "
+            "``rerank_multiplier`` / ``search_k`` / ``probes`` applied via SET "
+            "LOCAL for that statement only, falling back to the server defaults "
+            "MCPG_TURBOVEC_*) and again as an exact sequential scan with the "
+            "same operator, and reports the mean overlap. Use it to see what "
+            "the tuning buys on YOUR data: on clustered 100k x 64-d test data "
+            "the defaults recalled about 27% and oversample=20 (with "
+            "rerank_multiplier=256 on a flat index) about 97%. If no usable "
+            "index covers the column both queries are exact scans, recall is "
+            "trivially 1.0 and ``warnings`` says so. Costs 2 x sample_size "
+            "queries, one of them a full scan, so run it off-peak on big "
+            "tables. Read-only. For pgvector (not turbovec) indexes use "
+            "vector_recall_at_k. Returns an object with `table_schema`, `table`, "
+            "`column`, `metric`, `k`, `sample_size`, `mean_recall`, "
+            "`settings_applied` and `warnings`.",
+            "turbovec_recall_at_k(schema='public', table='items', column='embedding', "
+            "id_column='id', metric='cosine', k=10, sample_size=20, oversample=20)",
+        ),
+    )
+    async def turbovec_recall_at_k(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        id_column: str,
+        metric: str = "inner_product",
+        k: int = 10,
+        sample_size: int = 20,
+        oversample: float | None = None,
+        rerank_multiplier: float | None = None,
+        search_k: int | None = None,
+        probes: int | None = None,
+        database: _DatabaseArg = None,
+    ) -> pg_turbovec.TurboVecRecallReport:
+        settings = ctx.request_context.lifespan_context.settings
+        return await pg_turbovec.turbovec_recall_at_k(
+            _driver(ctx, database),
+            schema=schema,
+            table=table,
+            column=column,
+            id_column=id_column,
+            metric=metric,
+            k=k,
+            sample_size=sample_size,
+            tuning=pg_turbovec.TurboVecTuning(
+                oversample=oversample, rerank_multiplier=rerank_multiplier, search_k=search_k, probes=probes
+            ),
+            defaults=pg_turbovec.TurboVecTuning(
+                oversample=settings.turbovec_oversample,
+                rerank_multiplier=settings.turbovec_rerank_multiplier,
+                search_k=settings.turbovec_search_k,
+                probes=settings.turbovec_probes,
+            ),
+        )
+
 
 def _register_pg_turbovec_ddl(server: MCPServer[AppContext]) -> None:
     @server.tool(
@@ -4574,7 +4724,9 @@ def _register_pg_turbovec_ddl(server: MCPServer[AppContext]) -> None:
         concurrently: bool = True,
     ) -> pg_turbovec.CreateTurboVecIndexResult:
         settings = ctx.request_context.lifespan_context.settings
-        pg_turbovec.require_untenanted(settings.default_role, settings.allowed_roles)
+        pg_turbovec.require_untenanted(
+            settings.default_role, settings.allowed_roles, oidc_role_claim=settings.oidc_role_claim
+        )
         database = ctx.request_context.lifespan_context.database
         try:
             return await pg_turbovec.create_turbovec_index(

@@ -25,7 +25,7 @@
   `MCPG_ALLOWED_FUNCTIONS`, and the connection-pool health check.
 - **Last updated:** 2026-12-07
 - **Branch:** `main`
-- **Tool count:** 292 maximal (294 with dynamic session intent) / 201 default read-only (source of truth:
+- **Tool count:** 294 maximal (296 with dynamic session intent) / 203 default read-only (source of truth:
   `tests/contract/tool_surface.snapshot.json`)
 - **Released:** v0.8.5 (2026-12-07)
 

@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`hybrid_textsearch_vector_search`** (GH #382): Reciprocal Rank Fusion of a pg_textsearch BM25 leg and a pgvector leg,
+  with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector. Tool surface: 294 (296 with the
+  dynamic flag), default read-only 203.
+- **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #382, #381): preload state, INVALID indexes and
+  indexes needing compaction (pg_textsearch); INVALID indexes (pg_turbovec). Each is omitted when the extension is absent.
+
+- **`turbovec_recall_at_k`** (GH #381): measures recall@k of a turbovec index against an exact sequential scan, with the
+  same `oversample` / `rerank_multiplier` / `search_k` / `probes` arguments, so the effect of tuning can be measured on
+  your own data. It warns when the planner did not use an index scan (so a recall of 1.0 would be trivial), and
+  reads the `oversample` the queries actually ran with. The pgvector tools `vector_search` and `vector_recall_at_k` now point to the turbovec equivalents in
+  their descriptions.
+
+### Changed
+
+- `get_textsearch_index_stats` and `get_turbovec_index_health` are now refused when `MCPG_DEFAULT_ROLE` /
+  `MCPG_ALLOWED_ROLES` (or `MCPG_OIDC_ROLE_CLAIM`) is set on the primary database. Both report whole-index figures from the extension, which include rows that tenant roles
+  cannot see under row-level security. The 0.8.5 release notes described this as a limitation; it is now enforced.
+
 ## [0.8.5] - 2026-12-07
 
 A MINOR-sized content release shipped as a patch, following the 0.8.x practice: two new extension surfaces

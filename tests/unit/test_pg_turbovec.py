@@ -17,12 +17,14 @@ from mcpg.config import load_settings
 from mcpg.pg_turbovec import (
     TurboVecError,
     TurboVecTuning,
+    audit_turbovec_indexes,
     create_turbovec_index,
     get_turbovec_index_health,
     get_turbovec_index_metadata,
     get_turbovec_status,
     list_turbovec_indexes,
     require_untenanted,
+    turbovec_recall_at_k,
     turbovec_search,
 )
 from mcpg.server import create_server
@@ -721,6 +723,7 @@ _READ_TOOLS = {
     "get_turbovec_index_metadata",
     "get_turbovec_index_health",
     "turbovec_search",
+    "turbovec_recall_at_k",
 }
 
 
@@ -1191,3 +1194,192 @@ async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkey
 
     assert result.is_error and "CREATE INDEX failed" in str(result.content)
     clear.assert_awaited_once()
+
+
+async def test_whole_index_health_is_refused_under_tenant_roles() -> None:
+    tenant = load_settings({"MCPG_DATABASE_URL": _DB, "MCPG_DEFAULT_ROLE": "tenant_a"})
+    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool("get_turbovec_index_health", {"schema": "public", "index": "i"})
+
+    assert result.is_error
+    assert "get_turbovec_index_health is disabled" in str(result.content)
+    assert "row-level security" in str(result.content)
+
+
+async def test_audit_omits_the_category_when_the_extension_is_absent() -> None:
+    assert await audit_turbovec_indexes(_Driver(installed=False)) is None  # type: ignore[arg-type]
+
+
+async def test_audit_is_good_with_only_valid_indexes() -> None:
+    driver = _Driver(handlers=[(_BY_INDEX, [_index_row()]), ("ORDER BY", [_index_row()])])
+
+    result = await audit_turbovec_indexes(driver)  # type: ignore[arg-type]
+
+    assert result.status == "GOOD" and result.score == 100
+
+
+async def test_audit_flags_an_invalid_index() -> None:
+    driver = _Driver(handlers=[("ORDER BY", [_index_row(is_valid=False)])])
+
+    result = await audit_turbovec_indexes(driver)  # type: ignore[arg-type]
+
+    assert [m.name for m in result.metrics] == ["pg_turbovec:invalid_indexes"]
+    assert result.status == "WARNING" and result.score == 70
+
+
+_RECALL = {"schema": "public", "table": "items", "column": "emb", "id_column": "id", "k": 3, "sample_size": 2}
+
+
+def _recall_driver(*, ann: list[int], truth: list[int], index_rows: Any = None) -> _Driver:
+    ids = lambda xs: [{"id": x} for x in xs]  # noqa: E731
+    return _Driver(
+        handlers=[
+            _column(),
+            (_BY_TABLE, index_rows if index_rows is not None else [_index_row()]),
+            ("AS vec", [{"id": 1, "vec": "[0.5,1]"}, {"id": 2, "vec": "[1e-3,-2.5]"}]),
+            ("EXPLAIN", [{"QUERY PLAN": "Index Scan using items_emb_ip on items t"}]),
+            ("enable_indexscan = off", ids(truth)),
+            ("OPERATOR(", ids(ann)),
+        ]
+    )
+
+
+async def test_recall_is_the_overlap_between_the_index_and_the_exact_scan() -> None:
+    report = await turbovec_recall_at_k(_recall_driver(ann=[1, 2, 9], truth=[1, 2, 3]), **_RECALL)  # type: ignore[arg-type]
+
+    assert report.mean_recall == pytest.approx(2 / 3)
+    assert (report.k, report.sample_size, report.metric) == (3, 2, "inner_product")
+
+
+async def test_recall_applies_the_tuning_to_the_index_query_only() -> None:
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+
+    report = await turbovec_recall_at_k(
+        driver,
+        **_RECALL,
+        tuning=TurboVecTuning(oversample=20, search_k=500),  # type: ignore[arg-type]
+    )
+
+    exact = [c for c in driver.calls if "enable_indexscan = off" in c[0]]
+    ann = [c for c in driver.calls if "OPERATOR(" in c[0] and "enable_indexscan" not in c[0]]
+    assert ann and exact
+    assert all(
+        c[0].startswith("SET LOCAL turbovec.oversample = 20.0; SET LOCAL turbovec.search_k = 500; ") for c in ann
+    )
+    assert all("turbovec." not in c[0].split("SELECT")[0] for c in exact)
+    assert all(c[2] is True for c in driver.calls)  # every statement is read-only
+    assert report.settings_applied == {"oversample": "20.0", "search_k": "500"}
+    assert not any("oversample" in w for w in report.warnings)
+
+
+async def test_recall_warns_when_no_index_makes_it_trivial_and_when_oversample_is_low() -> None:
+    report = await turbovec_recall_at_k(
+        _recall_driver(ann=[1], truth=[1], index_rows=[]),
+        **_RECALL,  # type: ignore[arg-type]
+    )
+
+    assert any("exact sequential scan" in w for w in report.warnings)
+    assert any("oversample" in w for w in report.warnings)
+
+
+async def test_recall_refuses_a_sampled_vector_that_is_not_a_plain_number_list() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+    driver.handlers.insert(0, ("AS vec", [{"id": 1, "vec": "[1]'; DROP TABLE x; --"}]))
+
+    with pytest.raises(TurboVecError, match="bracketed list of numbers"):
+        await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert not any("DROP" in c[0] for c in driver.calls if "OPERATOR(" in c[0])
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"k": 0},
+        {"k": 1001},
+        {"sample_size": 0},
+        {"sample_size": 101},
+        {"sample_size": True},
+        {"metric": "hamming"},
+        {"id_column": ""},
+    ],
+)
+async def test_recall_rejects_bad_arguments_before_touching_the_database(override: dict[str, Any]) -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+
+    with pytest.raises(TurboVecError):
+        await turbovec_recall_at_k(driver, **{**_RECALL, **override})  # type: ignore[arg-type]
+
+    assert driver.calls == []
+
+
+async def test_recall_with_no_rows_reports_zero_samples() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+    driver.handlers.insert(0, ("AS vec", []))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert (report.sample_size, report.mean_recall) == (0, 0.0)
+
+
+def test_the_tenant_guard_also_covers_an_oidc_role_claim() -> None:
+    require_untenanted(None, (), oidc_role_claim=None)
+    with pytest.raises(TurboVecError, match="MCPG_OIDC_ROLE_CLAIM"):
+        require_untenanted(None, (), oidc_role_claim="role")
+
+
+async def test_health_is_refused_for_an_oidc_tenant_but_allowed_on_a_secondary() -> None:
+    oidc = load_settings(
+        {
+            "MCPG_DATABASE_URL": _DB,
+            "MCPG_OIDC_ISSUER": "https://i",
+            "MCPG_OIDC_AUDIENCE": "a",
+            "MCPG_OIDC_ROLE_CLAIM": "role",
+        }
+    )
+    server = create_server(oidc, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        refused = await client.call_tool("get_turbovec_index_health", {"schema": "public", "index": "i"})
+        secondary = await client.call_tool(
+            "get_turbovec_index_health", {"schema": "public", "index": "i", "database": "primary"}
+        )
+
+    assert refused.is_error and "MCPG_OIDC_ROLE_CLAIM" in str(refused.content)
+    assert "is disabled" in str(secondary.content)  # "primary" is still the primary; the gate applies to it too
+
+
+async def test_recall_excludes_null_vectors_from_both_scans() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+
+    await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    scans = [c[0] for c in driver.calls if "OPERATOR(" in c[0] and "EXPLAIN" not in c[0]]
+    assert scans and all('"emb" IS NOT NULL' in s for s in scans)
+
+
+async def test_recall_warns_when_the_planner_did_not_use_an_index() -> None:
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+    driver.handlers.insert(0, ("EXPLAIN", [{"QUERY PLAN": "Seq Scan on items t"}]))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert report.mean_recall == 1.0
+    assert any("planner did not use an index scan" in w for w in report.warnings)
+    assert sum("EXPLAIN" in c[0] for c in driver.calls) == 1  # checked once, not per sample
+
+
+async def test_recall_reads_the_oversample_the_queries_actually_ran_with() -> None:
+    # No per-call or server value, but the session (or database) already sets oversample = 20.
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+    driver.handlers.insert(0, ("OPERATOR(", [{"id": 1, "session_oversample": "20"}]))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert not any("oversample" in w for w in report.warnings)
+
+
+async def test_audit_omits_the_category_when_the_index_probe_fails() -> None:
+    driver = _Driver(handlers=[("ORDER BY", RuntimeError("boom"))])
+
+    assert await audit_turbovec_indexes(driver) is None  # type: ignore[arg-type]

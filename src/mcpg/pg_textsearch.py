@@ -102,17 +102,29 @@ class TextSearchError(MCPgError):
     """Raised when a pg_textsearch operation cannot complete."""
 
 
-def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...]) -> None:
-    """Refuse DDL when tenant roles are configured.
+def require_untenanted(
+    default_role: str | None,
+    allowed_roles: tuple[str, ...],
+    tool: str = "create_textsearch_index",
+    reason: str = "it runs as the connection login and would bypass per-role privilege separation",
+    oidc_role_claim: str | None = None,
+) -> None:
+    """Refuse a tool when per-request tenant roles are in force.
 
-    :func:`create_textsearch_index` runs on an autocommit pool connection as
-    the connection login, which would bypass the per-role privilege separation
-    that ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
+    One guard for every pg_textsearch tool that cannot respect the tenant boundary:
+
+    * ``create_textsearch_index`` (DDL) runs on an autocommit pool connection as the connection login, which
+      would bypass the per-role privilege separation that ``MCPG_DEFAULT_ROLE`` /
+      ``MCPG_ALLOWED_ROLES`` enforce.
+    * the whole-index statistics / health tool reports figures that include rows hidden by
+      row-level security, and the extension offers no per-role variant.
+
+    Tenancy is active when a default role, an allow-list, or an OIDC role claim (which supplies the
+    role per request) is configured. ``tool`` and ``reason`` name the refused tool in the error.
     """
-    if default_role is not None or allowed_roles:
+    if default_role is not None or allowed_roles or oidc_role_claim is not None:
         raise TextSearchError(
-            "create_textsearch_index is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: "
-            "it runs as the connection login and would bypass per-role privilege separation"
+            f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set: {reason}"
         )
 
 
@@ -913,19 +925,295 @@ async def create_textsearch_index(
     )
 
 
+# ---------------------------------------------------------------------------
+# Hybrid BM25 + vector search (Reciprocal Rank Fusion)
+# ---------------------------------------------------------------------------
+
+_HYBRID_DISTANCE_OPS = frozenset({"<=>", "<->", "<#>", "<+>"})
+RRF_DEFAULT_K = 60
+HYBRID_DEFAULT_PER_LEG_LIMIT = 20
+
+
+@dataclass(frozen=True)
+class TextSearchHybridHit:
+    """One fused row: the ``key_field`` value, its RRF score, and its rank in each leg (``None`` if absent)."""
+
+    id: Any
+    score: float
+    bm25_rank: int | None = None
+    vector_rank: int | None = None
+
+
+def _validate_hybrid_numbers(k: int, bm25_weight: float, vector_weight: float) -> None:
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise TextSearchError(f"k must be a positive integer; got {k!r}")
+    for name, value in (("bm25_weight", bm25_weight), ("vector_weight", vector_weight)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise TextSearchError(f"{name} must be a non-negative finite number; got {value!r}")
+
+
+def _vector_literal(vector: list[float]) -> str:
+    if not isinstance(vector, list) or not vector:
+        raise TextSearchError("query_vector must be a non-empty list of numbers")
+    values: list[float] = []
+    for item in vector:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise TextSearchError("query_vector must contain only finite numbers")
+        values.append(float(item))
+    return "[" + ",".join(repr(v) for v in values) + "]"
+
+
+async def hybrid_textsearch_vector_search(
+    driver: SqlDriver,
+    *,
+    schema: str,
+    table: str,
+    column: str,
+    index: str,
+    key_field: str,
+    vector_column: str,
+    query_text: str,
+    query_vector: list[float],
+    distance_op: str = "<=>",
+    k: int = RRF_DEFAULT_K,
+    bm25_weight: float = 1.0,
+    vector_weight: float = 1.0,
+    per_leg_limit: int = HYBRID_DEFAULT_PER_LEG_LIMIT,
+    final_limit: int = _DEFAULT_LIMIT,
+) -> list[TextSearchHybridHit]:
+    """Fuse a pg_textsearch BM25 ranking and a pgvector ranking with Reciprocal Rank Fusion.
+
+    The BM25 leg ranks ``column`` with ``<@>`` and ``to_bm25query`` exactly as
+    :func:`textsearch_run` does, keeping only matching rows (negative distance).
+    The vector leg orders ``vector_column`` (a pgvector ``vector``) by
+    ``distance_op`` and skips NULL vectors. Each leg keeps its best
+    ``per_leg_limit`` rows; a row's score is ``sum(weight / (k + rank))`` over
+    the legs it appears in. ``key_field`` identifies rows across the legs and
+    should be unique. The extension and pgvector are called schema-qualified,
+    every value is a bound parameter, every identifier is validated and quoted,
+    and the transaction is read-only.
+
+    Raises:
+        TextSearchError: either extension is missing, no such index, the index
+            does not cover the table and column, or an argument is invalid.
+    """
+    for value, kind in ((schema, "schema"), (table, "table"), (column, "column"), (key_field, "key_field")):
+        _validate_identifier(value, kind)
+    _validate_identifier(vector_column, "vector_column")
+    _validate_identifier(index, "index")
+    if distance_op not in _HYBRID_DISTANCE_OPS:
+        raise TextSearchError(f"distance_op must be one of {sorted(_HYBRID_DISTANCE_OPS)}; got {distance_op!r}")
+    if not isinstance(query_text, str) or not query_text.strip():
+        raise TextSearchError("query_text must be a non-empty string")
+    _validate_hybrid_numbers(k, bm25_weight, vector_weight)
+    _validate_limit(per_leg_limit)
+    _validate_limit(final_limit)
+    vector_text = _vector_literal(query_vector)
+
+    ext = _sql_ident(await _require_extension_schema(driver))
+    vector_rows = await driver.execute_query(
+        "SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON e.extnamespace = n.oid "
+        "WHERE e.extname = 'vector'",
+        force_readonly=True,
+    )
+    if not vector_rows:
+        raise TextSearchError(
+            "pgvector is not installed in this database: hybrid_textsearch_vector_search needs both "
+            "pg_textsearch and pgvector"
+        )
+    vec = _sql_ident(str(vector_rows[0].cells["schema"]))
+
+    info = await get_textsearch_index_metadata(driver, schema, index)
+    _check_index_matches(info, table=table, column=column)
+
+    alias = _TABLE_ALIAS
+    qualified_table = f"{_sql_ident(schema)}.{_sql_ident(table)}"
+    key = f"{alias}.{_sql_ident(key_field)}"
+    text_col = f"{alias}.{_sql_ident(column)}"
+    vec_col = f"{alias}.{_sql_ident(vector_column)}"
+    index_ref = _index_ref(schema, index)
+    bm25_rank = f"{text_col} OPERATOR({ext}.<@>) {ext}.to_bm25query(%s, %s)"
+    vector_rank = f"{vec_col} OPERATOR({vec}.{distance_op}) %s::{vec}.vector"
+    sql = (
+        f"WITH bm25_scored AS (SELECT {key} AS id, {bm25_rank} AS d FROM {qualified_table} AS {alias} "
+        f"ORDER BY {bm25_rank} LIMIT %s), "
+        f"bm25_leg AS (SELECT id, ROW_NUMBER() OVER (ORDER BY d) AS rank FROM bm25_scored WHERE d < 0), "
+        f"vector_leg AS (SELECT {key} AS id, ROW_NUMBER() OVER (ORDER BY {vector_rank}) AS rank "
+        f"FROM {qualified_table} AS {alias} WHERE {vec_col} IS NOT NULL ORDER BY {vector_rank} LIMIT %s), "
+        f"fused AS ("
+        f"SELECT id, %s::float8 / ({int(k)} + rank) AS score, rank AS bm25_rank, "
+        f"NULL::int AS vector_rank FROM bm25_leg "
+        f"UNION ALL "
+        f"SELECT id, %s::float8 / ({int(k)} + rank) AS score, NULL::int AS bm25_rank, rank AS vector_rank "
+        f"FROM vector_leg) "
+        f"SELECT id, SUM(score) AS score, MAX(bm25_rank) AS bm25_rank, MAX(vector_rank) AS vector_rank "
+        f"FROM fused GROUP BY id ORDER BY score DESC, id LIMIT %s"
+    )
+    params: list[Any] = [
+        query_text,
+        index_ref,
+        query_text,
+        index_ref,
+        per_leg_limit,
+        vector_text,
+        vector_text,
+        per_leg_limit,
+        float(bm25_weight),
+        float(vector_weight),
+        final_limit,
+    ]
+    try:
+        rows = await driver.execute_query(sql, params=params, force_readonly=True)
+    except Exception as exc:
+        raise TextSearchError(f"hybrid search failed: {exc}") from exc
+    return [
+        TextSearchHybridHit(
+            id=row.cells["id"],
+            score=float(row.cells["score"]),
+            bm25_rank=_maybe_int(row.cells.get("bm25_rank")),
+            vector_rank=_maybe_int(row.cells.get("vector_rank")),
+        )
+        for row in rows or []
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Scorecard adapter (audit_database)
+# ---------------------------------------------------------------------------
+
+_INVALID_BM25_SQL = """
+SELECT n.nspname AS schema, c.relname AS index
+FROM pg_index ix
+JOIN pg_class c ON c.oid = ix.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam
+WHERE am.amname = 'bm25' AND NOT ix.indisvalid
+ORDER BY 1, 2
+"""
+
+_AUDIT_STATS_LIMIT = 20
+
+
+def _metric(name: str, value: Any, target: str, status: str, evidence: str, suggestion: str = "") -> Any:
+    from mcpg.audit import MetricResult
+
+    severity = {"GOOD": 0, "WARNING": 2, "CRITICAL": 3}[status]
+    return MetricResult(name, value, "index", target, status, severity, evidence, suggestion)
+
+
+async def _audit_preload(driver: SqlDriver) -> Any:
+    rows = await driver.execute_query(
+        "SELECT current_setting('shared_preload_libraries', true) ~ 'pg_textsearch' AS preloaded",
+        force_readonly=True,
+    )
+    if not rows or rows[0].cells.get("preloaded") is not False:
+        return None
+    return _metric(
+        "pg_textsearch:preload",
+        "missing",
+        "pg_textsearch in shared_preload_libraries",
+        "WARNING",
+        "The extension is installed but the library is not in shared_preload_libraries.",
+        "Add pg_textsearch to shared_preload_libraries and restart; index builds and searches may fail.",
+    )
+
+
+async def _audit_invalid(driver: SqlDriver) -> Any:
+    rows = await driver.execute_query(_INVALID_BM25_SQL, force_readonly=True)
+    names = [f"{r.cells['schema']}.{r.cells['index']}" for r in rows or []]
+    if not names:
+        return None
+    return _metric(
+        "pg_textsearch:invalid_indexes",
+        len(names),
+        "0 invalid",
+        "CRITICAL",
+        "INVALID BM25 indexes (a failed or interrupted build): " + ", ".join(names[:5]),
+        "DROP INDEX CONCURRENTLY each one (after confirming no build is running), then recreate it.",
+    )
+
+
+async def _audit_compaction(driver: SqlDriver) -> Any:
+    needing: list[str] = []
+    for info in (await list_textsearch_indexes(driver))[:_AUDIT_STATS_LIMIT]:
+        stats = await get_textsearch_index_stats(driver, info.table_schema, info.index)
+        if stats.needs_compaction:
+            needing.append(f"{info.table_schema}.{info.index}")
+    if not needing:
+        return None
+    return _metric(
+        "pg_textsearch:needs_compaction",
+        len(needing),
+        "0 needing compaction",
+        "WARNING",
+        "BM25 indexes reporting that they need compaction: " + ", ".join(needing[:5]),
+        "Run maintain_textsearch_index with action='compact' on each.",
+    )
+
+
+async def audit_textsearch_indexes(driver: SqlDriver) -> Any:
+    """Scorecard adapter: a ``CategoryResult``, or ``None`` when pg_textsearch is not installed.
+
+    Checks that the library is in ``shared_preload_libraries``, that no BM25
+    index is left INVALID by a failed build, and that no index (among the first
+    twenty) reports that it needs compaction. Every probe is read-only and a
+    failing probe is skipped rather than failing the scan.
+    """
+    from mcpg.audit import CategoryResult
+
+    try:
+        if await _extension_schema(driver) is None:
+            return None
+    except Exception:
+        return None
+
+    metrics: list[Any] = []
+    skipped: list[str] = []
+    for probe in (_audit_preload, _audit_invalid, _audit_compaction):
+        try:
+            found = await probe(driver)
+        except Exception:
+            skipped.append(probe.__name__.removeprefix("_audit_"))
+            continue
+        if found is not None:
+            metrics.append(found)
+    if skipped:
+        metrics.append(
+            _metric(
+                "pg_textsearch:checks_skipped",
+                len(skipped),
+                "0 skipped",
+                "WARNING",
+                "These checks could not run: " + ", ".join(skipped) + ". The result is incomplete.",
+                "Check that the audit role can read the catalogs and call the pg_textsearch functions.",
+            )
+        )
+    if not metrics:
+        metrics.append(
+            _metric("pg_textsearch:no_findings", "ok", "no findings", "GOOD", "All pg_textsearch checks passed.")
+        )
+
+    score = max(0, 100 - sum({2: 15, 3: 30}.get(m.severity, 0) for m in metrics))
+    label = "GOOD" if score >= 90 else ("WARNING" if score >= 70 else "CRITICAL")
+    return CategoryResult(category="pg_textsearch BM25 Indexes", status=label, score=score, metrics=metrics)
+
+
 __all__ = [
     "CreateTextSearchIndexResult",
     "MaintainTextSearchIndexResult",
     "TextSearchError",
     "TextSearchHit",
+    "TextSearchHybridHit",
     "TextSearchIndexInfo",
     "TextSearchIndexStats",
     "TextSearchResult",
     "TextSearchStatus",
+    "audit_textsearch_indexes",
     "create_textsearch_index",
     "get_textsearch_index_metadata",
     "get_textsearch_index_stats",
     "get_textsearch_status",
+    "hybrid_textsearch_vector_search",
     "list_textsearch_indexes",
     "maintain_textsearch_index",
     "require_untenanted",

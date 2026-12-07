@@ -103,6 +103,20 @@ updates:
       include: "scope"
 
   - package-ecosystem: "docker"
+    directory: "/.oss-scanner"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "ci(deps)"
+      include: "scope"
+
+  - package-ecosystem: "docker"
     directory: "/.github"
     schedule:
       interval: "weekly"

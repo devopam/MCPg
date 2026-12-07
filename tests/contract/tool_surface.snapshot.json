@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 294
+    "tool_count": 296
   },
   "tools": [
     {
@@ -4468,7 +4468,7 @@
       "name": "get_textsearch_index_metadata"
     },
     {
-      "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Statistics cover the whole index, including rows that row-level security hides from the caller. Read-only. Returns an object with `table_schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.\n\nExample: `get_textsearch_index_stats(schema='public', index='docs_bm25')`",
+      "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Statistics cover the whole index, including rows that row-level security hides from the caller, so the tool is refused on the primary database when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. Returns an object with `table_schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.\n\nExample: `get_textsearch_index_stats(schema='public', index='docs_bm25')`",
       "inputSchema": {
         "properties": {
           "database": {
@@ -4642,7 +4642,7 @@
       "name": "get_turboquant_last_scan_stats"
     },
     {
-      "description": "The extension's own degradation and integrity report for one turbovec index (index_degradation + turbovec_check): whether it is degraded and the estimated slowdown, the vector and slot counts, whether they match, tombstone density, and corruption flags. Deleting rows did not mark an index degraded in testing; REINDEX reclaims space and refreshes the counts. Read-only. Returns an object with `table_schema`, `index`, `degraded`, `lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, `recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, `duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.\n\nExample: `get_turbovec_index_health(schema='public', index='items_emb_ip')`",
+      "description": "The extension's own degradation and integrity report for one turbovec index (index_degradation + turbovec_check): whether it is degraded and the estimated slowdown, the vector and slot counts, whether they match, tombstone density, and corruption flags. Deleting rows did not mark an index degraded in testing; REINDEX reclaims space and refreshes the counts. The figures cover the whole index, including rows that row-level security hides, so the tool is refused on the primary database when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. Returns an object with `table_schema`, `index`, `degraded`, `lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, `recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, `duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.\n\nExample: `get_turbovec_index_health(schema='public', index='items_emb_ip')`",
       "inputSchema": {
         "properties": {
           "database": {
@@ -4990,6 +4990,104 @@
         "type": "object"
       },
       "name": "hybrid_search"
+    },
+    {
+      "description": "Fuse a pg_textsearch BM25 ranking and a pgvector ranking with Reciprocal Rank Fusion. The BM25 leg ranks ``column`` with <@> and to_bm25query (matching rows only); the vector leg orders ``vector_column`` (a pgvector vector) by ``distance_op`` ('<=>' cosine, '<->' L2, '<#>' negative inner product, '<+>' L1) and skips NULL vectors. Each leg keeps its best ``per_leg_limit`` rows; a row scores sum(weight / (k + rank)) over the legs it appears in. ``key_field`` identifies rows across legs and should be unique. Defaults: k=60, equal weights, per_leg_limit=20. Needs pg_textsearch and pgvector; ``table`` and ``column`` must be the ones the BM25 index covers. Read-only; every value is a bound parameter. Returns a list of {id, score, bm25_rank, vector_rank}; a rank is null when the row appeared in only one leg.\n\nExample: `hybrid_textsearch_vector_search(schema='public', table='docs', column='body', index='docs_bm25', key_field='id', vector_column='emb', query_text='neonatal jaundice', query_vector=[0.1, 0.2, 0.3], final_limit=10)`",
+      "inputSchema": {
+        "properties": {
+          "bm25_weight": {
+            "default": 1.0,
+            "title": "Bm25 Weight",
+            "type": "number"
+          },
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "distance_op": {
+            "default": "<=>",
+            "title": "Distance Op",
+            "type": "string"
+          },
+          "final_limit": {
+            "default": 10,
+            "title": "Final Limit",
+            "type": "integer"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "k": {
+            "default": 60,
+            "title": "K",
+            "type": "integer"
+          },
+          "key_field": {
+            "title": "Key Field",
+            "type": "string"
+          },
+          "per_leg_limit": {
+            "default": 20,
+            "title": "Per Leg Limit",
+            "type": "integer"
+          },
+          "query_text": {
+            "title": "Query Text",
+            "type": "string"
+          },
+          "query_vector": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Query Vector",
+            "type": "array"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "vector_column": {
+            "title": "Vector Column",
+            "type": "string"
+          },
+          "vector_weight": {
+            "default": 1.0,
+            "title": "Vector Weight",
+            "type": "number"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "index",
+          "key_field",
+          "vector_column",
+          "query_text",
+          "query_vector"
+        ],
+        "title": "hybrid_textsearch_vector_searchArguments",
+        "type": "object"
+      },
+      "name": "hybrid_textsearch_vector_search"
     },
     {
       "description": "Bulk-load CSV content into schema.table via COPY ... FROM STDIN. The CSV text is sent verbatim — the caller is responsible for correctness (matching column count, proper quoting). `header=true` skips the first line. Optional `columns` restricts loading to the named columns in order; unlisted columns take their default. Performs writes — requires unrestricted mode.",
@@ -10270,6 +10368,114 @@
       "name": "turboquant_rerank_candidates"
     },
     {
+      "description": "Measure recall@k of a turbovec index against an exact scan, with the tuning you pass. Samples ``sample_size`` rows (1..100, in ``id_column`` order), uses each row's own vector as a query, runs the top-k through the index (with ``oversample`` / ``rerank_multiplier`` / ``search_k`` / ``probes`` applied via SET LOCAL for that statement only, falling back to the server defaults MCPG_TURBOVEC_*) and again as an exact sequential scan with the same operator, and reports the mean overlap. Use it to see what the tuning buys on YOUR data: on clustered 100k x 64-d test data the defaults recalled about 27% and oversample=20 (with rerank_multiplier=256 on a flat index) about 97%. If no usable index covers the column both queries are exact scans, recall is trivially 1.0 and ``warnings`` says so. Costs 2 x sample_size queries, one of them a full scan, so run it off-peak on big tables. Read-only. For pgvector (not turbovec) indexes use vector_recall_at_k. Returns an object with `table_schema`, `table`, `column`, `metric`, `k`, `sample_size`, `mean_recall`, `settings_applied` and `warnings`.\n\nExample: `turbovec_recall_at_k(schema='public', table='items', column='embedding', id_column='id', metric='cosine', k=10, sample_size=20, oversample=20)`",
+      "inputSchema": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "id_column": {
+            "title": "Id Column",
+            "type": "string"
+          },
+          "k": {
+            "default": 10,
+            "title": "K",
+            "type": "integer"
+          },
+          "metric": {
+            "default": "inner_product",
+            "title": "Metric",
+            "type": "string"
+          },
+          "oversample": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Oversample"
+          },
+          "probes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Probes"
+          },
+          "rerank_multiplier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rerank Multiplier"
+          },
+          "sample_size": {
+            "default": 20,
+            "title": "Sample Size",
+            "type": "integer"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "search_k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search K"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "id_column"
+        ],
+        "title": "turbovec_recall_at_kArguments",
+        "type": "object"
+      },
+      "name": "turbovec_recall_at_k"
+    },
+    {
       "description": "Nearest neighbours of ``query_vector`` in a vector column, ordered by the chosen ``metric``: inner_product (operator <#>, the extension default; a NEGATIVE inner product, smaller is closer), cosine (<=>), l2 (<->) or l1 (<+>). The column is a native turbovec.vector, or a pgvector vector / halfvec column (cast through real[]). The index is used only if one exists whose operator class matches the metric; otherwise this is an exact sequential scan and ``warnings`` says so. ``columns`` lists the columns each hit returns (for example the primary key); ``limit`` is 1..1000. Rows with a NULL distance are dropped. Read-only. RECALL: at the extension's default (turbovec.oversample = 1) a search recalled only about 27% of the true top 10 on clustered 100k x 64-d data; oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass ``oversample`` (1..100), ``rerank_multiplier`` (1..1024), ``search_k`` (1..100000) or ``probes`` (1..65536, IVF only) to set that turbovec.* setting for this one query (applied with SET LOCAL, never leaking to other calls); anything you omit falls back to the server defaults MCPG_TURBOVEC_OVERSAMPLE / _RERANK_MULTIPLIER / _SEARCH_K / _PROBES, then to the session's own value. A large search_k can be slow. Measure recall on your own data. Returns an object with `table_schema`, `table`, `column`, `metric`, `operator`, `limit`, `hits` (each `distance` and `row`), `warnings` (including when oversample is left at 1), and `settings_applied` (the turbovec.* values set for this query).\n\nExample: `turbovec_search(schema='public', table='items', column='embedding', query_vector=[0.1, 0.2, 0.3], columns=['id'], metric='cosine', limit=10, oversample=20)`",
       "inputSchema": {
         "properties": {
@@ -10577,7 +10783,7 @@
       "name": "vector_range_search"
     },
     {
-      "description": "Measure recall@k of an existing pgvector index against a brute-force ground truth (function-form distance, which pgvector documents as non-indexed). Returns the mean overlap over a sample of rows from the table. Requires the vector extension.",
+      "description": "Measure recall@k of an existing pgvector index against a brute-force ground truth (function-form distance, which pgvector documents as non-indexed). Returns the mean overlap over a sample of rows from the table. Requires the vector extension. For a turbovec index use turbovec_recall_at_k.",
       "inputSchema": {
         "properties": {
           "column": {
@@ -10637,7 +10843,7 @@
       "name": "vector_recall_at_k"
     },
     {
-      "description": "Find the rows nearest to a query vector by pgvector distance (metric: l2, cosine, or inner_product). Reports available=false if the pgvector extension is not installed.\n\nExample: `vector_search(schema='public', table='docs', column='embedding', query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)`",
+      "description": "Find the rows nearest to a query vector by pgvector distance (metric: l2, cosine, or inner_product). Reports available=false if the pgvector extension is not installed. For a turbovec.vector column use turbovec_search instead.\n\nExample: `vector_search(schema='public', table='docs', column='embedding', query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)`",
       "inputSchema": {
         "properties": {
           "column": {

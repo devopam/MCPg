@@ -1449,6 +1449,8 @@ async def _audit_settings_category(driver: SqlDriver) -> CategoryResult | None:
 async def audit_database(driver: SqlDriver, schema: str, log_table: str | None = None) -> AuditReport:
     """Execute comprehensive performance checks, compile scores, recommendations, and issues."""
     from mcpg.pg_search import audit_pg_search_indexes
+    from mcpg.pg_textsearch import audit_textsearch_indexes
+    from mcpg.pg_turbovec import audit_turbovec_indexes
     from mcpg.rag_efficiency import audit_rag_pipeline, audit_vector_indexes
     from mcpg.turboquant import audit_turboquant_indexes
 
@@ -1474,10 +1476,21 @@ async def audit_database(driver: SqlDriver, schema: str, log_table: str | None =
     # empty sections and the overall score isn't diluted.
     cat_turboquant = await audit_turboquant_indexes(driver)
     cat_pg_search = await audit_pg_search_indexes(driver)
+    cat_textsearch = await audit_textsearch_indexes(driver)
+    cat_pg_turbovec = await audit_turbovec_indexes(driver)
     cat_vector = await audit_vector_indexes(driver)
     cat_rag_pipeline = await audit_rag_pipeline(driver)
 
-    optional_categories = [cat_sequences, cat_settings, cat_turboquant, cat_pg_search, cat_vector, cat_rag_pipeline]
+    optional_categories = [
+        cat_sequences,
+        cat_settings,
+        cat_turboquant,
+        cat_pg_search,
+        cat_textsearch,
+        cat_pg_turbovec,
+        cat_vector,
+        cat_rag_pipeline,
+    ]
     categories = [cat_mem, cat_tx, cat_lock, cat_bloat, cat_slow, cat_auth]
     categories.extend(cat for cat in optional_categories if cat is not None)
 

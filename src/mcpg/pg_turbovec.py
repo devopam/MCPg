@@ -66,6 +66,7 @@ Behaviour verified against pg_turbovec 2.16.4 on PostgreSQL 19.0 (see
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -94,6 +95,11 @@ def _pct(fragment: str) -> str:
 
 
 _SESSION_OVERSAMPLE = "current_setting('turbovec.oversample', true) AS session_oversample"
+_PLAN_WARNING = (
+    "The planner did not use an index scan for the sampled search, so the ANN and exact results came from the same "
+    "kind of scan and a recall near 1.0 proves nothing. Check that a valid turbovec index with the matching "
+    "operator class exists and that the table is large enough for the planner to prefer it."
+)
 _OVERSAMPLE_WARNING = (
     "turbovec.oversample is at its default of 1. On clustered 100k x 64-d data that recalled only about 27% of "
     "the true top 10, and oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass "
@@ -139,17 +145,29 @@ class TurboVecError(MCPgError):
     """Raised when a pg_turbovec operation cannot complete."""
 
 
-def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...]) -> None:
-    """Refuse DDL when tenant roles are configured.
+def require_untenanted(
+    default_role: str | None,
+    allowed_roles: tuple[str, ...],
+    tool: str = "create_turbovec_index",
+    reason: str = "it runs as the connection login and would bypass per-role privilege separation",
+    oidc_role_claim: str | None = None,
+) -> None:
+    """Refuse a tool when per-request tenant roles are in force.
 
-    :func:`create_turbovec_index` runs on an autocommit pool connection as the
-    connection login, which would bypass the per-role privilege separation that
-    ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
+    One guard for every pg_turbovec tool that cannot respect the tenant boundary:
+
+    * ``create_turbovec_index`` (DDL) runs on an autocommit pool connection as the connection login, which
+      would bypass the per-role privilege separation that ``MCPG_DEFAULT_ROLE`` /
+      ``MCPG_ALLOWED_ROLES`` enforce.
+    * the whole-index statistics / health tool reports figures that include rows hidden by
+      row-level security, and the extension offers no per-role variant.
+
+    Tenancy is active when a default role, an allow-list, or an OIDC role claim (which supplies the
+    role per request) is configured. ``tool`` and ``reason`` name the refused tool in the error.
     """
-    if default_role is not None or allowed_roles:
+    if default_role is not None or allowed_roles or oidc_role_claim is not None:
         raise TurboVecError(
-            "create_turbovec_index is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: "
-            "it runs as the connection login and would bypass per-role privilege separation"
+            f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set: {reason}"
         )
 
 
@@ -965,20 +983,215 @@ async def _invalid_index_hint(database: Database, schema: str, table: str, index
     )
 
 
+# ---------------------------------------------------------------------------
+# Recall measurement
+# ---------------------------------------------------------------------------
+
+_MAX_RECALL_SAMPLE = 100
+_SET_EXACT = "SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off; "
+_VECTOR_TEXT = re.compile(r"^\[[0-9eE+\-., ]+\]$")
+
+
+@dataclass(frozen=True)
+class TurboVecRecallReport:
+    """Mean recall@k of the index against an exact sequential scan, over sampled rows."""
+
+    table_schema: str
+    table: str
+    column: str
+    metric: str
+    k: int
+    sample_size: int
+    mean_recall: float
+    settings_applied: dict[str, str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+
+def _validate_recall_arguments(
+    schema: str, table: str, column: str, id_column: str, metric: str, k: int, sample_size: int
+) -> None:
+    for value, kind in ((schema, "schema"), (table, "table"), (column, "column"), (id_column, "id_column")):
+        _validate_identifier(value, kind)
+    _validate_metric(metric)
+    _validate_limit(k)
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or not 1 <= sample_size <= _MAX_RECALL_SAMPLE:
+        raise TurboVecError(f"sample_size must be an integer between 1 and {_MAX_RECALL_SAMPLE}; got {sample_size!r}")
+
+
+async def _plan_uses_index(driver: SqlDriver, explain_sql: str) -> bool:
+    """Whether the EXPLAIN output for the (tuned) index query mentions an index scan."""
+    plan = await driver.execute_query(explain_sql, force_readonly=True)
+    return "Index" in " ".join(str(next(iter(r.cells.values()), "")) for r in plan or [])
+
+
+async def turbovec_recall_at_k(
+    driver: SqlDriver,
+    *,
+    schema: str,
+    table: str,
+    column: str,
+    id_column: str,
+    metric: str = "inner_product",
+    k: int = _DEFAULT_LIMIT,
+    sample_size: int = 20,
+    tuning: TurboVecTuning | None = None,
+    defaults: TurboVecTuning | None = None,
+) -> TurboVecRecallReport:
+    """Measure recall@k of the turbovec index against an exact scan, with the given tuning.
+
+    Takes ``sample_size`` rows in ``id_column`` order and uses each row's own vector as a query. For
+    each it runs the top-``k`` search through the index (with the ``tuning`` / ``defaults`` applied as
+    ``SET LOCAL`` for that statement only) and again with index and bitmap scans disabled, which makes
+    PostgreSQL compute the same operator over every row. The report is the mean overlap. Use it to see
+    what ``oversample`` / ``rerank_multiplier`` / ``search_k`` / ``probes`` buy you on your own data: on
+    clustered 100k x 64-d test data the defaults recalled about 27% and a tuned call about 97%.
+
+    A query vector comes from the database as text and is checked to be a bracketed list of numbers before
+    it is written into the statement (a multi-statement call cannot take bound parameters). If no usable
+    index covers the column, both queries are exact scans, the recall is trivially 1.0, and ``warnings``
+    says so. The transaction is read-only. Cost is ``2 * sample_size`` queries, one of them a full scan.
+
+    Raises:
+        TurboVecError: extension missing, invalid arguments or tuning, an unsupported column type, or a
+            query fails.
+    """
+    _validate_recall_arguments(schema, table, column, id_column, metric, k, sample_size)
+    effective = (tuning or TurboVecTuning()).over(defaults)
+    assignments = effective.assignments()
+    opclass, operator = _METRICS[metric]
+    ext_schema = await _require_extension_schema(driver)
+    kind = await _column_kind(driver, schema, table, column)
+    warnings = await _index_warnings(driver, schema, table, column, kind, opclass, metric)
+
+    ext = _quote_ident(ext_schema)
+    expression = _vector_expression(ext, column, kind, alias=_TABLE_ALIAS)
+    relation = f"{_quote_ident(schema)}.{_quote_ident(table)} AS {_TABLE_ALIAS}"
+    id_expr = f"{_TABLE_ALIAS}.{_quote_ident(id_column)}"
+    col_expr = f"{_TABLE_ALIAS}.{_quote_ident(column)}"
+    try:
+        samples = await driver.execute_query(
+            f"SELECT {_pct(id_expr)} AS id, {_pct(col_expr)}::text AS vec FROM {_pct(relation)} "
+            f"WHERE {_pct(col_expr)} IS NOT NULL ORDER BY {_pct(id_expr)} LIMIT %s",
+            params=[sample_size],
+            force_readonly=True,
+        )
+    except Exception as exc:
+        raise TurboVecError(f"could not sample rows: {exc}") from exc
+
+    set_ann = "".join(f"SET LOCAL turbovec.{name} = {value}; " for name, value in assignments.items())
+    recalls: list[float] = []
+    ran_with: float | None = None
+    for position, sample in enumerate(samples or []):
+        vec = str(sample.cells["vec"])
+        if not _VECTOR_TEXT.match(vec):
+            raise TurboVecError("a sampled vector did not look like a bracketed list of numbers; recall not measured")
+        order = f"{expression} OPERATOR({ext}.{operator}) '{vec}'::{ext}.vector"
+        # Rows with no vector have a NULL distance and sort last; leaving them out keeps a small table from
+        # counting them as "neighbours" in the exact result.
+        body = f"FROM {relation} WHERE {col_expr} IS NOT NULL ORDER BY {order} LIMIT {k}"
+        try:
+            ann = await driver.execute_query(
+                set_ann + f"SELECT {id_expr} AS id, {_SESSION_OVERSAMPLE} {body}", force_readonly=True
+            )
+            truth = await driver.execute_query(_SET_EXACT + f"SELECT {id_expr} AS id {body}", force_readonly=True)
+            if position == 0 and not await _plan_uses_index(
+                driver, set_ann + f"EXPLAIN (COSTS OFF) SELECT {id_expr} AS id {body}"
+            ):
+                warnings.append(_PLAN_WARNING)
+        except Exception as exc:
+            raise TurboVecError(f"recall query failed: {exc}") from exc
+        if ran_with is None and ann:
+            ran_with = _maybe_float(ann[0].cells.get("session_oversample"))
+        truth_ids = {row.cells["id"] for row in truth or []}
+        if truth_ids:
+            recalls.append(len({row.cells["id"] for row in ann or []} & truth_ids) / len(truth_ids))
+    # The value the index queries actually ran with (read in the same statement), so a session or database
+    # level setting counts; with no sampled rows it is unknown, so fall back to what was requested.
+    if ran_with is None:
+        ran_with = effective.oversample
+    if ran_with is None or ran_with <= 1.0:
+        warnings.append(_OVERSAMPLE_WARNING)
+    return TurboVecRecallReport(
+        table_schema=schema,
+        table=table,
+        column=column,
+        metric=metric,
+        k=k,
+        sample_size=len(samples or []),
+        mean_recall=sum(recalls) / len(recalls) if recalls else 0.0,
+        settings_applied=assignments,
+        warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scorecard adapter (audit_database)
+# ---------------------------------------------------------------------------
+
+
+async def audit_turbovec_indexes(driver: SqlDriver) -> Any:
+    """Scorecard adapter: a ``CategoryResult``, or ``None`` when pg_turbovec is not installed.
+
+    Flags indexes left INVALID by a failed build. Search quality depends on
+    per-query settings, not on a database-wide state, so it is reported by
+    ``turbovec_search`` warnings rather than here.
+    """
+    from mcpg.audit import CategoryResult, MetricResult
+
+    try:
+        if await _extension_schema(driver) is None:
+            return None
+    except Exception:
+        return None
+
+    metrics: list[MetricResult] = []
+    try:
+        invalid = [i for i in await list_turbovec_indexes(driver) if not i.is_valid]
+    except Exception:
+        return None  # the probe could not run, so claiming "no invalid indexes" would be wrong; omit the category
+    if invalid:
+        names = [f"{i.table_schema}.{i.index}" for i in invalid]
+        metrics.append(
+            MetricResult(
+                "pg_turbovec:invalid_indexes",
+                len(names),
+                "index",
+                "0 invalid",
+                "CRITICAL",
+                3,
+                "INVALID turbovec indexes (a failed or interrupted build): " + ", ".join(names[:5]),
+                "DROP INDEX CONCURRENTLY each one (after confirming no build is running), then recreate it.",
+            )
+        )
+        score = 70
+    else:
+        metrics.append(
+            MetricResult(
+                "pg_turbovec:no_findings", "ok", "finding", "no findings", "GOOD", 0, "No invalid turbovec indexes.", ""
+            )
+        )
+        score = 100
+    label = "GOOD" if score >= 90 else ("WARNING" if score >= 70 else "CRITICAL")
+    return CategoryResult(category="pg_turbovec Indexes", status=label, score=score, metrics=metrics)
+
+
 __all__ = [
     "CreateTurboVecIndexResult",
     "TurboVecError",
     "TurboVecHit",
     "TurboVecIndexHealth",
     "TurboVecIndexInfo",
+    "TurboVecRecallReport",
     "TurboVecSearchResult",
     "TurboVecStatus",
     "TurboVecTuning",
+    "audit_turbovec_indexes",
     "create_turbovec_index",
     "get_turbovec_index_health",
     "get_turbovec_index_metadata",
     "get_turbovec_status",
     "list_turbovec_indexes",
     "require_untenanted",
+    "turbovec_recall_at_k",
     "turbovec_search",
 ]

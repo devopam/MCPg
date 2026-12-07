@@ -217,7 +217,8 @@ same results. Scores shift slightly as the corpus changes (`-13.96` became
 The index covers all rows regardless of the querying role: on a 2,000-row table with
 a policy hiding half, the index reported `total_docs: 2000` while the role saw 1,000
 rows. **BM25 statistics (and so scores) include rows the role cannot see.** Hidden
-rows are never returned. The `pg_textsearch.allow_rls` setting defaults to `on`
+rows are never returned. Because of this, `get_textsearch_index_stats` is refused when
+`MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set. The `pg_textsearch.allow_rls` setting defaults to `on`
 ("Allow BM25 indexes on row-level security tables"); toggling it did not change the
 query result in this test.
 
@@ -237,8 +238,13 @@ SELECT count(*) FROM s.secret;                                   -- 1000 visible
 SELECT bm25_summarize_index('"s"."secret_bm25"');                -- total_docs: 2000
 ```
 
-`get_textsearch_index_stats` returns that same whole-index summary to any role that
-can call the underlying function, so treat its counts as index-wide, not per-role.
+The extension function returns that same whole-index summary to any role that can call it,
+so its counts are index-wide, not per-role. For that reason the MCP tool
+`get_textsearch_index_stats` is **refused on the primary database** when
+`MCPG_DEFAULT_ROLE`, `MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set (a configured
+secondary applies no tenant roles, so it is not refused there). The extension offers no
+per-role variant of these figures, so there is no tenant-safe substitute to offer; use the
+other read tools, which run as the tenant role.
 
 ## Measured performance (indicative only)
 
@@ -296,6 +302,7 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
 | `get_textsearch_index_metadata` | read | One index (`schema.index`) |
 | `get_textsearch_index_stats` | read | Doc count, average length, `k1`/`b`, size, level counts, `needs_compaction`, raw summary |
 | `textsearch_run` | read | Rank by BM25, optional tsquery filter; the index must cover the given `table` and `column`; returns the effective tsquery, the config used, and `warnings` |
+| `hybrid_textsearch_vector_search` | read | BM25 leg (`<@>` + `to_bm25query`, matching rows only) fused with a pgvector leg by Reciprocal Rank Fusion; returns `{id, score, bm25_rank, vector_rank}`; needs pgvector; defaults `k=60`, equal weights, `per_leg_limit=20` |
 | `maintain_textsearch_index` | write | `compact` / `merge` / `spill` on a verified bm25 index; primary only (no `database` argument); probes and level counts run on the primary, and the before/after counts are best-effort |
 | `create_textsearch_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | `CREATE INDEX [CONCURRENTLY] ... USING bm25` over one column; **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set** (it runs as the connection login); a failed concurrent build can leave an `INVALID` index and the error says how to drop it |
 
@@ -306,10 +313,12 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
 * **Expression and partial indexes** are not built by `create_textsearch_index`
   (they work in PostgreSQL, see above): accepting raw SQL fragments in a DDL helper
   would widen the injection surface. Use `run_ddl`.
-* **`hybrid_bm25_vector_search`** still targets `pg_search` only; a pg_textsearch leg
-  is tracked in issue #382.
-* **`audit_database` / `describe_self`** do not yet surface pg_textsearch's preload
-  state; `get_textsearch_status` does.
+* **`hybrid_bm25_vector_search`** still targets `pg_search` only; the pg_textsearch
+  equivalent is the separate tool `hybrid_textsearch_vector_search` (the two backends
+  use different operators and cannot share one SQL template).
+* **`describe_self`** does not surface pg_textsearch's preload state;
+  `get_textsearch_status` does. `audit_database` has a "pg_textsearch BM25 Indexes"
+  category (preload, INVALID indexes, indexes needing compaction).
 
 ## Not verified
 
@@ -319,6 +328,6 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
   effect of `pg_textsearch.*` tuning settings on performance.
 * The exact effect of `pg_textsearch.allow_rls = off` (the setting exists; the
   query result did not change in the one test run).
-* Hybrid BM25 + vector retrieval: `hybrid_bm25_vector_search` still targets
-  `pg_search` only.
+* Hybrid retrieval quality: `hybrid_textsearch_vector_search` was checked for correct
+  fusion on a five-row table, not for relevance on a real corpus.
 * Windows builds of the extension.

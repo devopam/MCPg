@@ -346,3 +346,17 @@ def test_database_list_is_a_frozen_dataclass() -> None:
     payload = DatabaseList(primary_id="primary", database_ids=["primary"], databases=[])
     with pytest.raises(FrozenInstanceError):
         payload.primary_id = "x"  # type: ignore[misc]
+
+
+def test_is_secondary_is_false_for_every_name_the_primary_answers_to() -> None:
+    db = Database(
+        _settings_with_secondaries(),  # type: ignore[arg-type]
+        pool=FakePool(),  # type: ignore[arg-type]
+        secondary_pools={"analytics": FakePool(), "reporting": FakePool()},  # type: ignore[arg-type]
+    )
+
+    assert db.is_secondary("analytics") and db.is_secondary("reporting")
+    assert not db.is_secondary(None)
+    assert not db.is_secondary("primary")
+    assert not db.is_secondary(db.primary_id)  # the real database name is the primary too
+    assert not db.is_secondary("no-such-database")  # unknown ids are never treated as a secondary

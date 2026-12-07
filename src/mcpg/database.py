@@ -232,6 +232,16 @@ class Database:
         """The id the primary is advertised under (its real DB name, or ``"primary"``)."""
         return self._primary_id
 
+    def is_secondary(self, database_id: str | None) -> bool:
+        """Whether ``database_id`` names a configured secondary database.
+
+        The primary answers to ``None``, ``"primary"`` and its real database name, so a caller that
+        must treat "the primary" specially (for example a tenant-boundary gate) should test for the
+        secondary instead: anything that is not a configured secondary is handled as the primary,
+        so an alias cannot slip past.
+        """
+        return database_id is not None and database_id in self._secondary_pools
+
     def database_ids(self) -> list[str]:
         """Return every configured database id, primary first.
 

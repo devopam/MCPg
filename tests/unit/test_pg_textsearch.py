@@ -16,10 +16,12 @@ from _mcp_test_helpers import create_connected_server_and_client_session
 from mcpg.config import load_settings
 from mcpg.pg_textsearch import (
     TextSearchError,
+    audit_textsearch_indexes,
     create_textsearch_index,
     get_textsearch_index_metadata,
     get_textsearch_index_stats,
     get_textsearch_status,
+    hybrid_textsearch_vector_search,
     list_textsearch_indexes,
     maintain_textsearch_index,
     require_untenanted,
@@ -1015,3 +1017,197 @@ async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkey
 
     assert result.is_error and "CREATE INDEX failed" in str(result.content)
     clear.assert_awaited_once()
+
+
+async def test_whole_index_stats_are_refused_under_tenant_roles() -> None:
+    db_url = "postgresql://u:p@localhost/db"
+    tenant = load_settings({"MCPG_DATABASE_URL": db_url, "MCPG_ALLOWED_ROLES": "tenant_a"})
+    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool("get_textsearch_index_stats", {"schema": "public", "index": "i"})
+
+    assert result.is_error
+    assert "get_textsearch_index_stats is disabled" in str(result.content)
+    assert "row-level security" in str(result.content)
+
+
+async def test_audit_omits_the_category_when_the_extension_is_absent() -> None:
+    assert await audit_textsearch_indexes(_Driver(installed=False)) is None  # type: ignore[arg-type]
+
+
+async def test_audit_is_good_when_nothing_is_wrong() -> None:
+    driver = _stats_driver()
+    driver.handlers.insert(0, ("current_setting('shared_preload_libraries'", [{"preloaded": True}]))
+    driver.handlers.append(("ORDER BY n.nspname, i.relname", [_INDEX_ROW]))
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    assert result.status == "GOOD" and result.score == 100
+    assert [m.name for m in result.metrics] == ["pg_textsearch:no_findings"]
+
+
+async def test_audit_flags_a_missing_preload_invalid_indexes_and_compaction() -> None:
+    driver = _stats_driver()
+    driver.handlers[:0] = [
+        ("current_setting('shared_preload_libraries'", [{"preloaded": False}]),
+        ("NOT ix.indisvalid", [{"schema": "public", "index": "broken"}]),
+        ("bm25_needs_compaction", [{"n": True}]),
+        ("ORDER BY n.nspname, i.relname", [_INDEX_ROW]),
+    ]
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    names = {m.name: m.status for m in result.metrics}
+    assert names == {
+        "pg_textsearch:preload": "WARNING",
+        "pg_textsearch:invalid_indexes": "CRITICAL",
+        "pg_textsearch:needs_compaction": "WARNING",
+    }
+    assert result.score == 100 - 15 - 30 - 15 and result.status == "CRITICAL"
+
+
+async def test_audit_does_not_raise_when_a_probe_fails() -> None:
+    driver = _Driver(handlers=[("NOT ix.indisvalid", RuntimeError("boom"))])
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    assert result is not None and result.status != "CRITICAL"
+
+
+_HYBRID = {
+    "schema": "public",
+    "table": "docs",
+    "column": "body",
+    "index": "docs_bm25",
+    "key_field": "id",
+    "vector_column": "emb",
+    "query_text": "jaundice",
+    "query_vector": [0.5, 1.0],
+}
+
+
+def _hybrid_driver(*, pgvector: bool = True) -> _Driver:
+    handlers: list[tuple[str, Any]] = [
+        ("e.extname = 'vector'", [{"schema": "public"}] if pgvector else []),
+        _META,
+        (
+            "FROM bm25_scored",
+            [
+                {"id": 7, "score": 0.0328, "bm25_rank": 1, "vector_rank": 2},
+                {"id": 9, "score": 0.016, "bm25_rank": None, "vector_rank": 1},
+            ],
+        ),
+    ]
+    return _Driver(handlers=handlers)
+
+
+async def test_hybrid_fuses_both_legs_and_reports_per_leg_ranks() -> None:
+    hits = await hybrid_textsearch_vector_search(_hybrid_driver(), **_HYBRID)  # type: ignore[arg-type]
+
+    assert [(h.id, h.bm25_rank, h.vector_rank) for h in hits] == [(7, 1, 2), (9, None, 1)]
+    assert hits[0].score == pytest.approx(0.0328)
+
+
+async def test_hybrid_sql_is_schema_qualified_and_every_value_is_bound() -> None:
+    driver = _hybrid_driver()
+
+    await hybrid_textsearch_vector_search(driver, **_HYBRID, k=30, bm25_weight=2, final_limit=5)  # type: ignore[arg-type]
+
+    sql, params, readonly = driver.call_containing("FROM bm25_scored")
+    assert 'OPERATOR("public".<@>) "public".to_bm25query(%s, %s)' in sql
+    assert 'OPERATOR("public".<=>) %s::"public".vector' in sql
+    assert "WHERE d < 0" in sql and "IS NOT NULL" in sql and "(30 + rank)" in sql
+    assert "jaundice" not in sql and "[0.5,1.0]" not in sql
+    assert params == [
+        "jaundice",
+        '"public"."docs_bm25"',
+        "jaundice",
+        '"public"."docs_bm25"',
+        20,
+        "[0.5,1.0]",
+        "[0.5,1.0]",
+        20,
+        2.0,
+        1.0,
+        5,
+    ]
+    assert readonly is True
+
+
+async def test_hybrid_needs_pgvector() -> None:
+    with pytest.raises(TextSearchError, match="pgvector is not installed"):
+        await hybrid_textsearch_vector_search(_hybrid_driver(pgvector=False), **_HYBRID)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"distance_op": "<->; DROP TABLE x"}, "distance_op"),
+        ({"query_text": "  "}, "query_text"),
+        ({"query_vector": []}, "query_vector"),
+        ({"query_vector": [float("nan")]}, "finite"),
+        ({"query_vector": [True]}, "finite"),
+        ({"k": 0}, "k must"),
+        ({"bm25_weight": -1}, "bm25_weight"),
+        ({"vector_weight": float("inf")}, "vector_weight"),
+        ({"per_leg_limit": 0}, "limit"),
+        ({"key_field": ""}, "key_field"),
+    ],
+)
+async def test_hybrid_rejects_bad_arguments_before_touching_the_database(
+    override: dict[str, Any], message: str
+) -> None:
+    driver = _hybrid_driver()
+
+    with pytest.raises(TextSearchError, match=message):
+        await hybrid_textsearch_vector_search(driver, **{**_HYBRID, **override})  # type: ignore[arg-type]
+
+    assert driver.calls == []
+
+
+async def test_hybrid_wraps_database_failures() -> None:
+    driver = _hybrid_driver()
+    driver.handlers.insert(0, ("FROM bm25_scored", RuntimeError("boom")))
+
+    with pytest.raises(TextSearchError, match="hybrid search failed: boom"):
+        await hybrid_textsearch_vector_search(driver, **_HYBRID)  # type: ignore[arg-type]
+
+
+def test_the_tenant_guard_also_covers_an_oidc_role_claim() -> None:
+    require_untenanted(None, (), oidc_role_claim=None)
+    with pytest.raises(TextSearchError, match="MCPG_OIDC_ROLE_CLAIM"):
+        require_untenanted(None, (), oidc_role_claim="role")
+
+
+async def test_stats_tool_gate_applies_only_to_the_primary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    called = AsyncMock(side_effect=TextSearchError("reached the stats code"))
+    monkeypatch.setattr("mcpg.pg_textsearch.get_textsearch_index_stats", called)
+    tenant = load_settings({"MCPG_DATABASE_URL": "postgresql://u:p@localhost/db", "MCPG_DEFAULT_ROLE": "tenant_a"})
+    fake = FakeDatabase(FakeRoutingDriver({}))
+    fake.secondary_ids = frozenset({"analytics"})
+    server = create_server(tenant, database=fake)  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        primary = await client.call_tool("get_textsearch_index_stats", {"schema": "public", "index": "i"})
+        # The primary also answers to its real database name; that alias must not slip past the gate.
+        alias = await client.call_tool(
+            "get_textsearch_index_stats", {"schema": "public", "index": "i", "database": "mydb"}
+        )
+        secondary = await client.call_tool(
+            "get_textsearch_index_stats", {"schema": "public", "index": "i", "database": "analytics"}
+        )
+
+    assert "is disabled" in str(primary.content) and "is disabled" in str(alias.content)
+    called.assert_awaited_once()  # only the secondary call got past the gate
+    assert "reached the stats code" in str(secondary.content)
+
+
+async def test_audit_does_not_claim_success_when_a_check_could_not_run() -> None:
+    driver = _Driver(handlers=[("NOT ix.indisvalid", RuntimeError("boom"))])
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    names = {m.name: m.status for m in result.metrics}
+    assert names == {"pg_textsearch:checks_skipped": "WARNING"}
+    assert "invalid" in result.metrics[0].evidence

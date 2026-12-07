@@ -221,6 +221,7 @@ Visible after `LOAD 'pg_turbovec'`; defaults observed on 2.16.4.
 | `get_turbovec_index_metadata` | read | One index (`schema.index`) |
 | `get_turbovec_index_health` | read | `index_degradation` + `turbovec_check` for one index |
 | `turbovec_search` | read | Nearest neighbours by `inner_product` / `cosine` / `l2` / `l1`; optional `oversample`, `rerank_multiplier`, `search_k`, `probes` per call (server defaults via `MCPG_TURBOVEC_*`); warns when no index can serve the metric or `oversample` is left at 1 |
+| `turbovec_recall_at_k` | read | Mean recall@k of the index against an exact sequential scan (index and bitmap scans disabled), over sampled rows, with the same per-call tuning; costs `2 x sample_size` queries, one a full scan; rows with no vector are left out of both scans; warns when no index serves the metric or the planner did not use one (recall is then trivially 1.0), and when `oversample` (as the queries actually ran) is 1. The index and exact scans are separate statements, so writes between them can lower the figure slightly; it is a diagnostic sample, not a transactional guarantee |
 | `create_turbovec_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | Native column, or a pgvector `vector` / `halfvec` column through the fixed cast expression; **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set**; a failed concurrent build says how to drop the leftover `INVALID` index |
 
 Column types are recognised by the **extension that owns them**, not by name: only pg_turbovec's `vector` is indexed directly
@@ -242,4 +243,14 @@ when no tuning is applied; with tuning it is written into the statement as valid
 * Warm-latency comparisons between flat, IVF and exact scans, behaviour under concurrent writes, and recall on real
   embedding models or at scales above 100k rows.
 * The upper bound of `assign_dups`.
-* `hybrid_bm25_vector_search` and `vector_search` do not yet accept a turbovec index.
+* `vector_search`, `vector_recall_at_k` and `hybrid_bm25_vector_search` target pgvector (the `vector` type and
+  its casts) and do not accept a `turbovec.vector` column. This is deliberate: `turbovec_search` and
+  `turbovec_recall_at_k` are the turbovec equivalents, and the pgvector tools' descriptions point to them.
+  `hybrid_textsearch_vector_search` fuses a BM25 leg with a *pgvector* leg only.
+
+## Tenant roles
+
+`get_turbovec_index_health` reports whole-index figures from the extension, which include vectors that a tenant role
+cannot see under row-level security. It is therefore refused on the primary database when `MCPG_DEFAULT_ROLE`,
+`MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set, like `create_turbovec_index`. A configured secondary database
+applies no tenant roles and is not refused. The extension offers no per-role variant of these figures.

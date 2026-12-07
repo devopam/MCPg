@@ -38,6 +38,7 @@ from mcpg.pg_turbovec import (
     get_turbovec_index_metadata,
     get_turbovec_status,
     list_turbovec_indexes,
+    turbovec_recall_at_k,
     turbovec_search,
 )
 
@@ -525,3 +526,50 @@ async def test_a_percent_sign_in_identifiers_works_for_untuned_and_tuned_searche
     tuned = await turbovec_search(driver, **args, tuning=TurboVecTuning(oversample=20))
 
     assert {h.row["id"] for h in untuned.hits} == {1, 2} == {h.row["id"] for h in tuned.hits}
+
+
+async def test_recall_tool_shows_what_tuning_buys_and_works_on_a_pgvector_column(
+    connected_database: Database, items_schema: str
+) -> None:
+    """``turbovec_recall_at_k`` agrees with the by-hand comparison: tuning raises recall on clustered data."""
+    schema, has_pgvector = _split(items_schema)
+    driver = connected_database.driver()
+    rng = random.Random(11)
+    dim, clusters, per_cluster = 16, 12, 150
+    centres = [[rng.uniform(-1, 1) for _ in range(dim)] for _ in range(clusters)]
+    await connected_database.run_unmanaged(f"CREATE TABLE {schema}.clustered (id int PRIMARY KEY, emb turbovec.vector)")
+    rows = []
+    for i in range(clusters * per_cluster):
+        point = [c + rng.uniform(-0.15, 0.15) for c in centres[i % clusters]]
+        rows.append(f"({i}, '[" + ",".join(f"{x:.5f}" for x in point) + "]')")
+    await connected_database.run_unmanaged(f"INSERT INTO {schema}.clustered VALUES {','.join(rows)}")
+    await create_turbovec_index(
+        connected_database, schema=schema, table="clustered", column="emb", index="clustered_ip", bit_width=2
+    )
+    args = {"schema": schema, "table": "clustered", "column": "emb", "id_column": "id", "k": 10, "sample_size": 15}
+
+    default = await turbovec_recall_at_k(driver, **args)
+    tuned = await turbovec_recall_at_k(
+        driver, **args, tuning=TurboVecTuning(oversample=20, rerank_multiplier=256, search_k=2000)
+    )
+
+    assert default.sample_size == tuned.sample_size == 15
+    assert not any("No usable pg_turbovec index" in w for w in default.warnings)  # a valid index exists
+    assert not any("planner did not use an index scan" in w for w in default.warnings + tuned.warnings)  # and was used
+    assert any("oversample" in w for w in default.warnings) and not any("oversample" in w for w in tuned.warnings)
+    assert tuned.settings_applied["oversample"] == "20.0"
+    assert tuned.mean_recall > default.mean_recall
+    assert tuned.mean_recall >= 0.9
+    if has_pgvector:
+        await create_turbovec_index(connected_database, schema=schema, table="items", column="pv", index="items_pv_ip")
+        pg = await turbovec_recall_at_k(
+            driver,
+            schema=schema,
+            table="items",
+            column="pv",
+            id_column="id",
+            k=5,
+            sample_size=5,
+            tuning=TurboVecTuning(oversample=20),
+        )
+        assert pg.sample_size == 5 and 0.0 <= pg.mean_recall <= 1.0
