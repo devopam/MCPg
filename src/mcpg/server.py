@@ -352,8 +352,11 @@ def create_server(
             without standing up a second real pool.
     """
     from mcpg.obs_logging import setup_logging
+    from mcpg.sql.allowlist import set_operator_functions
 
     setup_logging(settings)
+    # Operator-granted functions (MCPG_ALLOWED_FUNCTIONS) apply process-wide.
+    set_operator_functions(settings.allowed_functions)
 
     db = database if database is not None else Database(settings)
     lm = (

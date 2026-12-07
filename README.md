@@ -263,6 +263,7 @@ are one-shot commands, not configuration). The only required one is
 | `MCPG_ALLOW_TIMESCALEDB_ADMIN` | `false` | With unrestricted mode + `MCPG_ALLOW_DDL`, expose the destructive / heavy TimescaleDB tools (`drop_chunks`, `compress_chunk`, `decompress_chunk`, `reorder_chunk`, `merge_chunks`, `refresh_continuous_aggregate`, `run_job`, `alter_job`, `delete_job`); each needs `dry_run` then `confirm=true` + `confirmation_token`. See [docs/timescaledb.md](docs/timescaledb.md). |
 | `MCPG_ALLOW_ALTER_SYSTEM` | `false` | Expose `alter_system`, `alter_system_reset_all`, `reload_config` (unrestricted mode only; two-step `confirm=true` flow — see [docs/alter-system.md](docs/alter-system.md)). `MCPG_ALTER_SYSTEM_ALLOWLIST` / `MCPG_ALTER_SYSTEM_DENYLIST` (comma-separated GUC names) narrow or extend the built-in denylist. |
 | `MCPG_ALLOW_LISTEN` | `false` | Expose `LISTEN/NOTIFY` tools (`subscribe_channel`, `poll_notifications`, `unsubscribe_channel`, `list_notification_subscriptions`). |
+| `MCPG_ALLOWED_FUNCTIONS` | — | Comma-separated user-defined functions that `run_select` and related read tools may call, beyond the built-in allowlist. Each entry is `schema.name` or `schema.*`; unqualified names, system schemas (`pg_*`, `information_schema`) and never-grantable names (`pg_*`, `lo_*`, `dblink*`, `set_config`, `nextval`, `setval`, `lastval`, in any schema) are rejected. Quoted case-sensitive names never match. Queries still run in a read-only transaction. Only list functions you trust. |
 
 #### Authentication (HTTP transports only)
 

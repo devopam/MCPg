@@ -43,6 +43,7 @@ from mcpg.sql.allowlist import (
     ALLOWED_STMT_TYPES,
     LIKE_PATTERN,
     PG_CATALOG_PATTERN,
+    operator_functions,
 )
 from mcpg.sql.driver import SqlDriver
 
@@ -102,11 +103,22 @@ class SafeSqlDriver(SqlDriver):
 
         # Function calls must be on the allowlist.
         if isinstance(node, FuncCall):
-            func_name = ".".join([str(n.sval) for n in node.funcname]).lower() if node.funcname else ""
+            # ``parts`` keeps the parsed components (case and dots intact) so an
+            # operator grant matches the exact routine, not a look-alike.
+            parts = [str(n.sval) for n in node.funcname] if node.funcname else []
+            func_name = ".".join(parts).lower()
             match = self.PG_CATALOG_PATTERN.match(func_name)  # strip pg_catalog. prefix
             unqualified_name = match.group(1) if match else func_name
-            if unqualified_name not in self.ALLOWED_FUNCTIONS:
-                raise ValueError(f"Function {func_name} is not allowed")
+            if unqualified_name not in self.ALLOWED_FUNCTIONS and not operator_functions().permits(parts):
+                hint = operator_functions().grant_hint(parts)
+                advice = (
+                    f"If it is a trusted user-defined function, an operator can permit it by setting "
+                    f"MCPG_ALLOWED_FUNCTIONS={hint} (schema-qualified; 'schema.*' allows a whole schema)."
+                    if hint
+                    else "It cannot be granted through MCPG_ALLOWED_FUNCTIONS (system functions, system schemas "
+                    "and non-plain names are never grantable)."
+                )
+                raise ValueError(f"Function {func_name} is not allowed. {advice}")
 
         # No locking clauses on SELECT (SELECT ... FOR UPDATE etc.).
         if isinstance(node, SelectStmt) and getattr(node, "lockingClause", None):

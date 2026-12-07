@@ -91,6 +91,19 @@ and every call is validated and audited.
   second opt-in.
 - `run_select` and `explain_query` force read-only transactions
   regardless of mode.
+- `run_select` calls only functions on the built-in allowlist
+  (`mcpg.sql.allowlist`). An operator can add trusted user-defined
+  functions with `MCPG_ALLOWED_FUNCTIONS` (`schema.name` or `schema.*`).
+  Entries must be schema-qualified, so a user function cannot shadow a
+  built-in, and system schemas (`pg_*`, `information_schema`) are refused
+  at startup. Matching uses the parsed name parts, so case-sensitive quoted
+  names (`"S"."F"`) and dotted single names (`"s.f"`) never match a grant.
+  File-read, large-object, network (`dblink*`), backend-control, sleep
+  (`pg_*`, `lo_*`, `dblink*`) and `set_config` / sequence functions can never
+  be granted, even by a `schema.*` entry. The policy is process-wide: one
+  MCPg process runs one configuration. Listing a function trusts its body: the read-only
+  transaction still blocks writes, but not side effects that ignore
+  transactions (for example `dblink` calls or sequence advances).
 - Generated SQL from `translate_nl_to_sql` is passed through the
   same SafeSQL allowlist as hand-written SQL before any execution.
 
