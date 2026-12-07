@@ -171,12 +171,16 @@ Full planning doc in
 [`plans/bm25-integration.md`](plans/bm25-integration.md). A three-way
 comparison of `pg_search` (ParadeDB), `pg_textsearch` (Tiger Data),
 and `pg_tokenizer` + `vchord_bm25` (VectorChord) selected `pg_search`
-as the first integration target. With `pg_search` now shipped (12.1)
-covering BM25 for the project's needs, the other two candidates
-(`pg_textsearch` / Tiger Data and `pg_tokenizer` + `vchord_bm25` /
-VectorChord) were evaluated and consciously **dropped** rather than
-added as redundant backends. They can be revisited from the planning
-doc if a concrete need arises (e.g. CJK / multilingual tokenisation).
+as the first integration target. With `pg_search` shipped (12.1) the
+other two candidates were first deferred as redundant backends.
+**`pg_textsearch` / Tiger Data has since shipped too** (v0.8.5, #382: seven
+`*_textsearch_*` / `textsearch_run` tools, verified against a real 1.6.0; see
+[`pg_textsearch.md`](pg_textsearch.md)), because it is PostgreSQL-licensed
+where `pg_search` is AGPL, and its filter is an ordinary `tsquery`. The
+remaining one, `pg_tokenizer` + `vchord_bm25` / VectorChord, stays deferred and
+can be revisited from the planning doc if a concrete need arises (e.g. CJK /
+multilingual tokenisation). Also shipped in v0.8.5: `pg_turbovec` (#381, see
+[`pg_turbovec.md`](pg_turbovec.md)).
 
 | # | Item | Effort | Value | Notes |
 |---|---|---|---|---|

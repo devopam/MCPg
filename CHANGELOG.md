@@ -6,81 +6,85 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-07
+
+A MINOR-sized content release shipped as a patch, following the 0.8.x practice: two new extension surfaces
+(pg_textsearch, pg_turbovec) and a handful of new opt-in settings, with every new default preserving the previous behaviour
+(no tool removed or renamed). The tool surface grows from 279 to **292** tools with every `MCPG_ALLOW_*` gate on
+(294 with `MCPG_DYNAMIC_SESSION_INTENT`), and the default read-only surface from 191 to **201**.
+
+### Security
+
+- `opentelemetry-*` 1.45.1 → 1.46.1 (GHSA-mf5v-w3w3-f6cg: quadratic-time `traceparent` parsing denial of service).
+- Dev-only: `filelock` 4.2.4 → 4.3.3 (30 advisories).
+- `psycopg-pool` floor raised to 3.3.2: 3.3.1 swallowed task cancellation raised during the checkout health check.
+
 ### Added
 
-- **pg_turbovec support** (GH #381), in the new module `mcpg.pg_turbovec`. Six tools: `get_turbovec_status`, `list_turbovec_indexes`,
-  `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search` and `create_turbovec_index` (DDL).
-  Built and tested against a real pg_turbovec 2.16.4 on PostgreSQL 19.0; the observed behaviour is in
-  [docs/pg_turbovec.md](docs/pg_turbovec.md). Findings that shaped the code: no `shared_preload_libraries` entry is
-  needed; vector dimensionality must be a multiple of 8 to build an index; `turbovec.vector` takes no type modifier;
-  an index serves only the operator that matches its operator class; a NULL vector has a NULL distance; the first
-  query on each connection materialises the index and is slow; pgvector `vector` / `halfvec` columns are indexed through
-  `(col::real[])::turbovec.vector`; `WITH (graph = true)` is deprecated by the extension, so it is not offered. All
-  extension objects are called schema-qualified. `pg_turbovec` is now an enableable extension. Index creation is
-  refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set.
+- **pg_turbovec support** (GH #381), in the new module `mcpg.pg_turbovec`. Six tools: `get_turbovec_status`,
+  `list_turbovec_indexes`, `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search` and
+  `create_turbovec_index` (DDL). Built and tested against a real pg_turbovec 2.16.4 on PostgreSQL 19.0; the observed
+  behaviour is in [docs/pg_turbovec.md](docs/pg_turbovec.md). Findings that shaped the code: no
+  `shared_preload_libraries` entry is needed; vector dimensionality must be a multiple of 8 to build an index;
+  `turbovec.vector` takes no type modifier; an index serves only the operator that matches its operator class; a NULL
+  vector has a NULL distance; the first query on each connection materialises the index and is slow; pgvector `vector` /
+  `halfvec` columns are indexed through `(col::real[])::turbovec.vector`; `WITH (graph = true)` is deprecated by the
+  extension, so it is not offered. Column types are recognised by the extension that owns them, all extension objects
+  are called schema-qualified, and index creation is refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set.
 - **`turbovec_search` tuning: `oversample`, `rerank_multiplier`, `search_k`, `probes`**, per call or as server defaults
-  `MCPG_TURBOVEC_OVERSAMPLE` / `_RERANK_MULTIPLIER` / `_SEARCH_K` / `_PROBES` (ranges validated against the
-  extension's own). On clustered 100k x 64-d test data the extension's default (`oversample = 1`) recalled only about 27%
-  of the true top 10 and `oversample = 20` (with `rerank_multiplier = 256` on a flat index) about 97%, with no error either way, so the result now carries a warning
-  when `oversample` is left at 1 and a `settings_applied` field. Settings are applied with `SET LOCAL` inside the
-  query's own read-only transaction and verified not to leak to later calls on the pooled connection.
-
-### Changed
-
-- **CI: PostgreSQL 19 is a regular lane on the GA image** (issue #120). `Tests (PG 19)` now builds from
-  `pgvector/pgvector:pg19` plus PostGIS, like PG 14-18, instead of building pgvector from `postgres:19beta1`; the
-  beta Dockerfile is removed and the lane is no longer `continue-on-error`. The PG 19 benchmark and smoke scripts
-  use the shared image.
-
-### Added
-
-- **pg_textsearch (Tiger Data BM25) support** (GH #382). Seven tools: `get_textsearch_status`,
-  `list_textsearch_indexes`, `get_textsearch_index_metadata`, `get_textsearch_index_stats`, `textsearch_run`
-  (BM25 ranking with an optional tsquery filter), `maintain_textsearch_index` (`compact` / `merge` / `spill`) and
-  `create_textsearch_index` (DDL, one plain column). Verified against pg_textsearch 1.6.0 on PostgreSQL 19.0; the
-  observed behaviour is written up in [docs/pg_textsearch.md](docs/pg_textsearch.md). What that testing established:
-  `CREATE EXTENSION` fails unless the library is in `shared_preload_libraries`; `text_config` is required to build an
-  index; `k1` must be 0.1 to 10 and `b` 0 to 1; multi-column indexes are unsupported; a filter's text-search config
-  must equal the index's `text_config` for the planner to use the index (so `textsearch_run` defaults to it); scores
-  are negative distances and a seq-scan plan also returns non-matches with score 0 (dropped); statistics include rows
-  hidden by row-level security; NULL documents are not indexed or counted; index names must be quoted per part
-  (a mixed-case name fails unquoted). The tools call the extension schema-qualified (a hostile `search_path` schema
-  cannot hijack `bm25_*` calls), run DDL and maintenance probes on the primary, refuse index creation when
-  `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set (it runs as the connection login), and check that the index
-  covers the given table and column. pg_textsearch and pg_search both register an access method named `bm25`, so
-  the tools check for `pg_textsearch` explicitly. `pg_textsearch` is now an enableable extension. The module is
-  `mcpg.pg_textsearch` (`mcpg.textsearch` already holds the built-in search tools).
-
+  `MCPG_TURBOVEC_OVERSAMPLE` / `_RERANK_MULTIPLIER` / `_SEARCH_K` / `_PROBES` (ranges validated against the extension's
+  own). On clustered 100k x 64-d test data the extension's default (`oversample = 1`) recalled only about 27% of the true
+  top 10 and `oversample = 20` (with `rerank_multiplier = 256` on a flat index) about 97%, with no error either way, so
+  the result carries a warning when `oversample` is left at 1 and a `settings_applied` field. Settings are applied with
+  `SET LOCAL` inside the query's own read-only transaction and verified not to leak to later calls on the pooled
+  connection.
+- **pg_textsearch (Tiger Data BM25) support** (GH #382), in the new module `mcpg.pg_textsearch` (`mcpg.textsearch`
+  already holds the built-in search tools). Seven tools: `get_textsearch_status`, `list_textsearch_indexes`,
+  `get_textsearch_index_metadata`, `get_textsearch_index_stats`, `textsearch_run` (BM25 ranking with an optional tsquery
+  filter), `maintain_textsearch_index` (`compact` / `merge` / `spill`) and `create_textsearch_index` (DDL, one plain
+  column). Verified against pg_textsearch 1.6.0 on PostgreSQL 19.0; see [docs/pg_textsearch.md](docs/pg_textsearch.md).
+  What that testing established: `CREATE EXTENSION` fails unless the library is in `shared_preload_libraries`;
+  `text_config` is required; `k1` must be 0.1 to 10 and `b` 0 to 1; multi-column indexes are unsupported; a filter's
+  text-search config must equal the index's `text_config` for the planner to use the index (so `textsearch_run` defaults
+  to it); scores are negative distances and a seq-scan plan also returns non-matches with score 0 (dropped); statistics
+  include rows hidden by row-level security; NULL documents are not indexed; index names must be quoted per part. The
+  tools call the extension schema-qualified, run DDL and maintenance probes on the primary, refuse index creation under
+  tenant roles, and check that the index covers the given table and column. pg_textsearch and pg_search both register an
+  access method named `bm25`, so the tools check for `pg_textsearch` explicitly.
+- `pg_textsearch` and `pg_turbovec` are enableable extensions.
 - **`MCPG_ALLOWED_FUNCTIONS`: operator-granted functions for `run_select`** (GH #380). A comma-separated list of
-  `schema.name` / `schema.*` entries that the SQL-safety validator now accepts in addition to its built-in allowlist,
-  so a runbook query can call a trusted user-defined function. Entries must be schema-qualified (a user function
-  cannot shadow a built-in), system schemas (`pg_*`, `information_schema`) are refused at startup, and queries still
-  run in a read-only transaction. Grants match the parsed name parts (quoted case-sensitive or dotted names never
-  match), and `pg_*`, `lo_*`, `dblink*`, `set_config` and sequence functions can never be granted, even via `schema.*`. The refusal message now names the setting. Default: empty (deny).
-
-- **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`).
-  The pool now runs `AsyncConnectionPool.check_connection` before handing a connection to a tool call.
-  A connection that died with the server (e.g. after a PostgreSQL restart) is discarded and replaced
-  transparently. Set `MCPG_POOL_CHECK_CONNECTIONS=false` to disable the extra round-trip.
-  Requires `psycopg-pool>=3.3.2`: 3.3.1 swallows task cancellation raised during the check.
+  `schema.name` / `schema.*` entries that the SQL-safety validator accepts in addition to its built-in allowlist, so a
+  runbook query can call a trusted user-defined function. Entries must be schema-qualified (a user function cannot
+  shadow a built-in), system schemas (`pg_*`, `information_schema`) are refused at startup, and queries still run in a
+  read-only transaction. Grants match the parsed name parts (quoted case-sensitive or dotted names never match), and
+  `pg_*`, `lo_*`, `dblink*`, `set_config` and sequence functions can never be granted, even via `schema.*`. The refusal
+  message now names the setting. Default: empty (deny).
+- **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`; GH #373, #379). The pool
+  runs `AsyncConnectionPool.check_connection` before handing a connection to a tool call, so a connection that died with
+  the server (for example after a PostgreSQL restart) is discarded and replaced transparently instead of failing the
+  first call. Set it to `false` to skip the extra round-trip.
 
 ### Changed
 
-- **`pglast` 8.5 → 8.9** (pinned). The SQL-safety kernel only parses and walks the AST, so the
-  upstream printer fixes do not change its decisions; the kernel adversarial and fuzz suites pass unchanged.
+- **CI: PostgreSQL 19 is a regular lane on the GA image** (issue #120). `Tests (PG 19)` builds from
+  `pgvector/pgvector:pg19` plus PostGIS like PG 14-18 instead of building pgvector from `postgres:19beta1`; the beta
+  Dockerfile is removed and the lane is no longer `continue-on-error`. The PG 19 benchmark and smoke scripts use the shared
+  image.
+- **`pglast` 8.5 → 8.9** (pinned). The SQL-safety kernel only parses and walks the AST, so the upstream printer fixes
+  do not change its decisions; the kernel adversarial and fuzz suites pass unchanged.
 
 ### Fixed
 
 - **A SQL error no longer breaks later calls with `the pool 'pool-N' is closed`** (GH #377). Any exception, even an
-  undefined column, marked the whole pool invalid, so the next call closed and rebuilt it; overlapping calls closed each
-  other's half-built pools. Now only connection-level failures (client-side libpq errors, SQLSTATE class 08,
-  `PoolClosed`) invalidate the pool, and rebuilding it is serialised by a lock.
-- **CI uses a matching PostgreSQL client.** The PG 14–16 and WarehousePG integration jobs now put the matching
-  client first on `PATH` (the WarehousePG lane uses the PG 16 client), so dumps no longer contain `SET transaction_timeout`.
-  `filelock` is now 4.3.3 and `opentelemetry` 1.46.1 in `uv.lock` (CVE fixes).
+  undefined column, marked the whole pool invalid, so the next call closed and rebuilt it, and overlapping calls closed
+  each other's half-built pools. Now only connection-level failures (client-side libpq errors, SQLSTATE class 08,
+  `PoolClosed`) invalidate the pool, rebuilding it is serialised by a lock, callers queued behind a failed open share its
+  outcome, and `close()` waits for an open in flight.
 - **Unknown `database` id errors are actionable** (GH #367). The error lists the valid ids, says when no secondary
   databases are configured (naming `MCPG_SECONDARY_DATABASE_URLS`), and states that a server database name is not an id
   unless configured. The `database` parameter text now says to use an id and that unconfigured names are rejected.
+- **CI uses a matching PostgreSQL client.** The PG 14-16 and WarehousePG integration jobs put the matching client first on
+  `PATH` (the WarehousePG lane uses the PG 16 client), so dumps no longer contain `SET transaction_timeout`.
 
 ### Removed
 
