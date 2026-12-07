@@ -23,6 +23,7 @@ graph queries, data movement, live ops, and more.
 [![MCPVault: claimed](https://mcpvault.io/badge/mcpg.svg?theme=dark)](https://mcpvault.io/servers/mcpg/health?utm_source=external_badge&utm_medium=referral&utm_campaign=mcp_health_report)
 [![Listed on MCP ServerList](https://mcp-serverlist.com/api/badge/mcpg)](https://mcp-serverlist.com/mcp/mcpg)
 [![MCP Tutorial](https://mcp-serverlist.com/api/badge/mcpg/tutorial)](https://mcp-serverlist.com/mcp/mcpg/tutorial)
+[![mcp.market](https://mcp.market/badge/devopam-mcpg.svg)](https://mcp.market/server/devopam-mcpg)
 
 > **Try it live:** point an MCP client — or the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) — at the hosted, read-only demo endpoint `https://devopam-mcpg-demo.hf.space/mcp`. It serves read tools against throwaway demo data; for real use, run MCPg next to your own database (see [Quick start](#quick-start)).
 
@@ -33,6 +34,7 @@ graph queries, data movement, live ops, and more.
 - **[mcpservers.org](https://mcpservers.org/servers/devopam/mcpg)**
 - **[Glama](https://glama.ai/mcp/servers/devopam/MCPg)**
 - **[MCP ServerList](https://mcp-serverlist.com/mcp/mcpg)**
+- **[MCP Market](https://mcp.market/server/devopam-mcpg)**
 
 ---
 
@@ -310,6 +312,7 @@ are one-shot commands, not configuration). The only required one is
 |---|---|---|
 | `MCPG_POOL_MIN_SIZE` | `1` | Minimum pool connections. |
 | `MCPG_POOL_MAX_SIZE` | `5` | Maximum pool connections. Must be ≥ `MCPG_POOL_MIN_SIZE`. |
+| `MCPG_POOL_CHECK_CONNECTIONS` | `true` | Run a health check on every connection checkout. Discards a dead connection (e.g. after a PostgreSQL restart) before the tool call. Set `false` to skip the extra round-trip. |
 | `MCPG_STATEMENT_TIMEOUT_MS` | `30000` | Per-session `statement_timeout` set on connection checkout. Runaway queries self-terminate. |
 | `MCPG_LOCK_TIMEOUT_MS` | `5000` | Per-session `lock_timeout`. Hanging lock waits self-terminate. |
 | `MCPG_ENABLE_ANALYTICAL_QUERIES` | `true` | Expose `run_analytical_query` (long-running reads on an isolated pool). Set `false` to withdraw the tool. |
