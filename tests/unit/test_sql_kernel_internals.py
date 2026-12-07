@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import psycopg
 import pytest
 
 from mcpg.sql import DbConnPool, SafeSqlDriver, SqlDriver
@@ -113,10 +114,10 @@ def test_driver_connect_returns_existing_conn() -> None:
 
 async def test_execute_query_via_pool_invalidates_pool_on_error() -> None:
     db_pool = MagicMock(spec=DbConnPool)
-    db_pool.pool_connect = AsyncMock(side_effect=RuntimeError("pool down"))
+    db_pool.pool_connect = AsyncMock(side_effect=psycopg.OperationalError("pool down"))
     driver = SqlDriver(conn=db_pool)
 
-    with pytest.raises(RuntimeError, match="pool down"):
+    with pytest.raises(psycopg.OperationalError, match="pool down"):
         await driver.execute_query("SELECT 1")
     assert db_pool._is_valid is False
     assert db_pool._last_error == "pool down"
