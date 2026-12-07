@@ -1238,6 +1238,7 @@ def _recall_driver(*, ann: list[int], truth: list[int], index_rows: Any = None) 
             _column(),
             (_BY_TABLE, index_rows if index_rows is not None else [_index_row()]),
             ("AS vec", [{"id": 1, "vec": "[0.5,1]"}, {"id": 2, "vec": "[1e-3,-2.5]"}]),
+            ("EXPLAIN", [{"QUERY PLAN": "Index Scan using items_emb_ip on items t"}]),
             ("enable_indexscan = off", ids(truth)),
             ("OPERATOR(", ids(ann)),
         ]
@@ -1346,3 +1347,39 @@ async def test_health_is_refused_for_an_oidc_tenant_but_allowed_on_a_secondary()
 
     assert refused.is_error and "MCPG_OIDC_ROLE_CLAIM" in str(refused.content)
     assert "is disabled" in str(secondary.content)  # "primary" is still the primary; the gate applies to it too
+
+
+async def test_recall_excludes_null_vectors_from_both_scans() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+
+    await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    scans = [c[0] for c in driver.calls if "OPERATOR(" in c[0] and "EXPLAIN" not in c[0]]
+    assert scans and all('"emb" IS NOT NULL' in s for s in scans)
+
+
+async def test_recall_warns_when_the_planner_did_not_use_an_index() -> None:
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+    driver.handlers.insert(0, ("EXPLAIN", [{"QUERY PLAN": "Seq Scan on items t"}]))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert report.mean_recall == 1.0
+    assert any("planner did not use an index scan" in w for w in report.warnings)
+    assert sum("EXPLAIN" in c[0] for c in driver.calls) == 1  # checked once, not per sample
+
+
+async def test_recall_reads_the_oversample_the_queries_actually_ran_with() -> None:
+    # No per-call or server value, but the session (or database) already sets oversample = 20.
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+    driver.handlers.insert(0, ("OPERATOR(", [{"id": 1, "session_oversample": "20"}]))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert not any("oversample" in w for w in report.warnings)
+
+
+async def test_audit_omits_the_category_when_the_index_probe_fails() -> None:
+    driver = _Driver(handlers=[("ORDER BY", RuntimeError("boom"))])
+
+    assert await audit_turbovec_indexes(driver) is None  # type: ignore[arg-type]

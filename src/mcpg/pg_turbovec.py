@@ -95,6 +95,11 @@ def _pct(fragment: str) -> str:
 
 
 _SESSION_OVERSAMPLE = "current_setting('turbovec.oversample', true) AS session_oversample"
+_PLAN_WARNING = (
+    "The planner did not use an index scan for the sampled search, so the ANN and exact results came from the same "
+    "kind of scan and a recall near 1.0 proves nothing. Check that a valid turbovec index with the matching "
+    "operator class exists and that the table is large enough for the planner to prefer it."
+)
 _OVERSAMPLE_WARNING = (
     "turbovec.oversample is at its default of 1. On clustered 100k x 64-d data that recalled only about 27% of "
     "the true top 10, and oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass "
@@ -983,6 +988,7 @@ async def _invalid_index_hint(database: Database, schema: str, table: str, index
 # ---------------------------------------------------------------------------
 
 _MAX_RECALL_SAMPLE = 100
+_SET_EXACT = "SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off; "
 _VECTOR_TEXT = re.compile(r"^\[[0-9eE+\-., ]+\]$")
 
 
@@ -1010,6 +1016,12 @@ def _validate_recall_arguments(
     _validate_limit(k)
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or not 1 <= sample_size <= _MAX_RECALL_SAMPLE:
         raise TurboVecError(f"sample_size must be an integer between 1 and {_MAX_RECALL_SAMPLE}; got {sample_size!r}")
+
+
+async def _plan_uses_index(driver: SqlDriver, explain_sql: str) -> bool:
+    """Whether the EXPLAIN output for the (tuned) index query mentions an index scan."""
+    plan = await driver.execute_query(explain_sql, force_readonly=True)
+    return "Index" in " ".join(str(next(iter(r.cells.values()), "")) for r in plan or [])
 
 
 async def turbovec_recall_at_k(
@@ -1067,23 +1079,37 @@ async def turbovec_recall_at_k(
         raise TurboVecError(f"could not sample rows: {exc}") from exc
 
     set_ann = "".join(f"SET LOCAL turbovec.{name} = {value}; " for name, value in assignments.items())
-    set_exact = "SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off; "
     recalls: list[float] = []
-    for sample in samples or []:
+    ran_with: float | None = None
+    for position, sample in enumerate(samples or []):
         vec = str(sample.cells["vec"])
         if not _VECTOR_TEXT.match(vec):
             raise TurboVecError("a sampled vector did not look like a bracketed list of numbers; recall not measured")
         order = f"{expression} OPERATOR({ext}.{operator}) '{vec}'::{ext}.vector"
-        select = f"SELECT {id_expr} AS id FROM {relation} ORDER BY {order} LIMIT {k}"
+        # Rows with no vector have a NULL distance and sort last; leaving them out keeps a small table from
+        # counting them as "neighbours" in the exact result.
+        body = f"FROM {relation} WHERE {col_expr} IS NOT NULL ORDER BY {order} LIMIT {k}"
         try:
-            ann = await driver.execute_query(set_ann + select, force_readonly=True)
-            truth = await driver.execute_query(set_exact + select, force_readonly=True)
+            ann = await driver.execute_query(
+                set_ann + f"SELECT {id_expr} AS id, {_SESSION_OVERSAMPLE} {body}", force_readonly=True
+            )
+            truth = await driver.execute_query(_SET_EXACT + f"SELECT {id_expr} AS id {body}", force_readonly=True)
+            if position == 0 and not await _plan_uses_index(
+                driver, set_ann + f"EXPLAIN (COSTS OFF) SELECT {id_expr} AS id {body}"
+            ):
+                warnings.append(_PLAN_WARNING)
         except Exception as exc:
             raise TurboVecError(f"recall query failed: {exc}") from exc
+        if ran_with is None and ann:
+            ran_with = _maybe_float(ann[0].cells.get("session_oversample"))
         truth_ids = {row.cells["id"] for row in truth or []}
         if truth_ids:
             recalls.append(len({row.cells["id"] for row in ann or []} & truth_ids) / len(truth_ids))
-    if effective.oversample is None or effective.oversample <= 1.0:
+    # The value the index queries actually ran with (read in the same statement), so a session or database
+    # level setting counts; with no sampled rows it is unknown, so fall back to what was requested.
+    if ran_with is None:
+        ran_with = effective.oversample
+    if ran_with is None or ran_with <= 1.0:
         warnings.append(_OVERSAMPLE_WARNING)
     return TurboVecRecallReport(
         table_schema=schema,
@@ -1122,7 +1148,7 @@ async def audit_turbovec_indexes(driver: SqlDriver) -> Any:
     try:
         invalid = [i for i in await list_turbovec_indexes(driver) if not i.is_valid]
     except Exception:
-        invalid = []
+        return None  # the probe could not run, so claiming "no invalid indexes" would be wrong; omit the category
     if invalid:
         names = [f"{i.table_schema}.{i.index}" for i in invalid]
         metrics.append(

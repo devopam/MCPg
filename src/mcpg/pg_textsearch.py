@@ -1168,13 +1168,26 @@ async def audit_textsearch_indexes(driver: SqlDriver) -> Any:
         return None
 
     metrics: list[Any] = []
+    skipped: list[str] = []
     for probe in (_audit_preload, _audit_invalid, _audit_compaction):
         try:
             found = await probe(driver)
         except Exception:
+            skipped.append(probe.__name__.removeprefix("_audit_"))
             continue
         if found is not None:
             metrics.append(found)
+    if skipped:
+        metrics.append(
+            _metric(
+                "pg_textsearch:checks_skipped",
+                len(skipped),
+                "0 skipped",
+                "WARNING",
+                "These checks could not run: " + ", ".join(skipped) + ". The result is incomplete.",
+                "Check that the audit role can read the catalogs and call the pg_textsearch functions.",
+            )
+        )
     if not metrics:
         metrics.append(
             _metric("pg_textsearch:no_findings", "ok", "no findings", "GOOD", "All pg_textsearch checks passed.")

@@ -1066,12 +1066,12 @@ async def test_audit_flags_a_missing_preload_invalid_indexes_and_compaction() ->
     assert result.score == 100 - 15 - 30 - 15 and result.status == "CRITICAL"
 
 
-async def test_audit_skips_a_failing_probe_instead_of_failing_the_scan() -> None:
+async def test_audit_does_not_raise_when_a_probe_fails() -> None:
     driver = _Driver(handlers=[("NOT ix.indisvalid", RuntimeError("boom"))])
 
     result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
 
-    assert result.status == "GOOD"
+    assert result is not None and result.status != "CRITICAL"
 
 
 _HYBRID = {
@@ -1201,3 +1201,13 @@ async def test_stats_tool_gate_applies_only_to_the_primary(monkeypatch: pytest.M
     assert "is disabled" in str(primary.content) and "is disabled" in str(alias.content)
     called.assert_awaited_once()  # only the secondary call got past the gate
     assert "reached the stats code" in str(secondary.content)
+
+
+async def test_audit_does_not_claim_success_when_a_check_could_not_run() -> None:
+    driver = _Driver(handlers=[("NOT ix.indisvalid", RuntimeError("boom"))])
+
+    result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
+
+    names = {m.name: m.status for m in result.metrics}
+    assert names == {"pg_textsearch:checks_skipped": "WARNING"}
+    assert "invalid" in result.metrics[0].evidence

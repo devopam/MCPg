@@ -554,7 +554,8 @@ async def test_recall_tool_shows_what_tuning_buys_and_works_on_a_pgvector_column
     )
 
     assert default.sample_size == tuned.sample_size == 15
-    assert not any("No usable pg_turbovec index" in w for w in default.warnings)  # it ran through the index
+    assert not any("No usable pg_turbovec index" in w for w in default.warnings)  # a valid index exists
+    assert not any("planner did not use an index scan" in w for w in default.warnings + tuned.warnings)  # and was used
     assert any("oversample" in w for w in default.warnings) and not any("oversample" in w for w in tuned.warnings)
     assert tuned.settings_applied["oversample"] == "20.0"
     assert tuned.mean_recall > default.mean_recall

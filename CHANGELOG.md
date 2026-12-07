@@ -16,7 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - **`turbovec_recall_at_k`** (GH #381): measures recall@k of a turbovec index against an exact sequential scan, with the
   same `oversample` / `rerank_multiplier` / `search_k` / `probes` arguments, so the effect of tuning can be measured on
-  your own data. The pgvector tools `vector_search` and `vector_recall_at_k` now point to the turbovec equivalents in
+  your own data. It warns when the planner did not use an index scan (so a recall of 1.0 would be trivial), and
+  reads the `oversample` the queries actually ran with. The pgvector tools `vector_search` and `vector_recall_at_k` now point to the turbovec equivalents in
   their descriptions.
 
 ### Changed
