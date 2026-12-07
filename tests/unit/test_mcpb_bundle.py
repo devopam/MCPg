@@ -81,3 +81,19 @@ def test_bundle_pyproject_pins_the_current_release() -> None:
     assert f"mcpg=={__version__}" in pyproject
     manifest = json.loads((_BUNDLE_DIR / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == __version__
+
+
+def test_manifest_tool_count_matches_the_tool_surface_snapshot() -> None:
+    """The listing quotes the maximal tool count (every gate on, dynamic session intent off); keep it current."""
+    import re
+
+    snapshot = json.loads(
+        (_BUNDLE_DIR.parents[1] / "tests" / "contract" / "tool_surface.snapshot.json").read_text(encoding="utf-8")
+    )
+    tools = snapshot["tools"]
+    names = set(tools if isinstance(tools, dict) else (t["name"] if isinstance(t, dict) else t for t in tools))
+    maximal = len(names - {"list_session_intents", "enable_session_intent"})
+    manifest = json.loads((_BUNDLE_DIR / "manifest.json").read_text(encoding="utf-8"))
+    for field in ("description", "long_description"):
+        quoted = {int(n) for n in re.findall(r"(\d+) tools", manifest[field])}
+        assert quoted == {maximal}, f"{field} quotes {quoted}, the surface has {maximal} tools"

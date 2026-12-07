@@ -6,25 +6,47 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-07
+
+A follow-up to 0.8.5 that completes the pg_textsearch and pg_turbovec work (GH #381, #382). No tool was removed or
+renamed and no default changed. The tool surface grows from 292 to **294** tools with every `MCPG_ALLOW_*` gate on
+(296 with `MCPG_DYNAMIC_SESSION_INTENT`), and the default read-only surface from 201 to **203**.
+
 ### Added
 
-- **`hybrid_textsearch_vector_search`** (GH #382): Reciprocal Rank Fusion of a pg_textsearch BM25 leg and a pgvector leg,
-  with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector. Tool surface: 294 (296 with the
-  dynamic flag), default read-only 203.
-- **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #382, #381): preload state, INVALID indexes and
-  indexes needing compaction (pg_textsearch); INVALID indexes (pg_turbovec). Each is omitted when the extension is absent.
-
+- **`hybrid_textsearch_vector_search`** (GH #382): Reciprocal Rank Fusion of a pg_textsearch BM25 leg and a pgvector
+  leg, with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector.
 - **`turbovec_recall_at_k`** (GH #381): measures recall@k of a turbovec index against an exact sequential scan, with the
   same `oversample` / `rerank_multiplier` / `search_k` / `probes` arguments, so the effect of tuning can be measured on
-  your own data. It warns when the planner did not use an index scan (so a recall of 1.0 would be trivial), and
-  reads the `oversample` the queries actually ran with. The pgvector tools `vector_search` and `vector_recall_at_k` now point to the turbovec equivalents in
-  their descriptions.
+  your own data. Rows with no vector are left out of both scans. It warns when the planner did not use an index scan (a
+  recall of 1.0 would then be trivial) and reads the `oversample` the queries actually ran with. Verified on
+  pg_turbovec 2.16.4. The pgvector tools `vector_search` and `vector_recall_at_k` point to the turbovec equivalents in
+  their descriptions; they stay pgvector-only on purpose.
+- **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #381, #382). pg_textsearch: library missing from
+  `shared_preload_libraries`, INVALID indexes, indexes needing compaction. pg_turbovec: INVALID indexes. Each category is
+  omitted when the extension is absent. If a pg_textsearch check cannot run, the category reports it
+  (`pg_textsearch:checks_skipped`); if the pg_turbovec index-list probe cannot run, the category is **omitted**, which
+  looks the same as the extension being absent. The pg_textsearch compaction check covers only the first 20 BM25
+  indexes.
+- `Database.is_secondary()`: whether an id names a configured secondary database (the primary answers to `None`,
+  `"primary"` and its real database name).
 
 ### Changed
 
-- `get_textsearch_index_stats` and `get_turbovec_index_health` are now refused when `MCPG_DEFAULT_ROLE` /
-  `MCPG_ALLOWED_ROLES` (or `MCPG_OIDC_ROLE_CLAIM`) is set on the primary database. Both report whole-index figures from the extension, which include rows that tenant roles
-  cannot see under row-level security. The 0.8.5 release notes described this as a limitation; it is now enforced.
+- **`get_textsearch_index_stats` and `get_turbovec_index_health` are refused on the primary database when tenant roles
+  are configured** (`MCPG_DEFAULT_ROLE`, `MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM`). Both report whole-index figures
+  from the extension, which include rows that row-level security hides from a tenant, and the extensions offer no
+  per-role variant. A configured secondary database applies no tenant roles and is not refused. The same guard now also
+  covers an OIDC role claim for `create_textsearch_index` and `create_turbovec_index`. The 0.8.5 release notes described
+  the stats exposure as a limitation; it is now enforced. If you call these two tools from a tenant-role deployment, they
+  now return an error.
+- CI: `Tests (PG 19)` is a required check on `main`; the PostgreSQL apt key download times out and retries instead of
+  hanging; the OSS Scanner image is pinned by digest and tracked by Dependabot.
+
+### Security
+
+- A tenant could previously read whole-index statistics (document counts, tombstone and slot counts) that include rows
+  hidden by row-level security, through the two tools above. Fixed as described under Changed.
 
 ## [0.8.5] - 2026-12-07
 

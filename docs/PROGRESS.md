@@ -6,7 +6,7 @@
 
 ## Current state
 
-- **Phase:** post-v0.8.5. Every Batch (A–G) from the original
+- **Phase:** post-v0.8.6. Every Batch (A–G) from the original
   shortlist plus the 0.6.x/0.7.x/0.8.x waves have shipped — security (IP
   allowlist, TLS/mTLS, cloud secrets backends), observability
   (slow-call logging + OpenTelemetry), staged migrations + history,
@@ -27,7 +27,7 @@
 - **Branch:** `main`
 - **Tool count:** 294 maximal (296 with dynamic session intent) / 203 default read-only (source of truth:
   `tests/contract/tool_surface.snapshot.json`)
-- **Released:** v0.8.5 (2026-12-07)
+- **Released:** v0.8.6 (2026-12-07)
 
 > **Note on this log.** The dated session log below is a historical
 > record that trails off at **2026-05-26** (~90 tools). The nine
@@ -38,10 +38,8 @@
 
 ## Next action
 
-> Trunk is at 0.8.5. Open follow-ups: #382 (a pg_textsearch leg for
-> `hybrid_bm25_vector_search`, `audit_database` wiring, expression/partial
-> index creation) and #381 (`vector_search` / `vector_recall_at_k` accepting a
-> turbovec index). The feature roadmap (`docs/feature-shortlist.md`
+> Trunk is at 0.8.6. #381 and #382 are done; the open follow-up is #393
+> (whole-index count under tenant roles for `get_turboquant_heap_stats`). The feature roadmap (`docs/feature-shortlist.md`
 > §1–22) is fully shipped; the per-request-tenancy fix for HTTP/SSE
 > landed in 0.7.0 (tenancy redesigned onto `ServerMiddleware`). Two
 > open, non-urgent todos live in agent memory rather than as roadmap
