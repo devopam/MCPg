@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **CI uses a matching PostgreSQL client.** The PG 14–16 and WarehousePG integration jobs now put the matching
+  client first on `PATH` (the WarehousePG lane uses the PG 16 client), so dumps no longer contain `SET transaction_timeout`.
+  `filelock` is now 4.3.3 and `opentelemetry` 1.46.1 in `uv.lock` (CVE fixes).
 - **Unknown `database` id errors are actionable** (GH #367). The error lists the valid ids, says when no secondary
   databases are configured (naming `MCPG_SECONDARY_DATABASE_URLS`), and states that a server database name is not an id
   unless configured. The `database` parameter text now says to use an id and that unconfigured names are rejected.
