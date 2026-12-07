@@ -21,7 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - **`turbovec_search` tuning: `oversample`, `rerank_multiplier`, `search_k`, `probes`**, per call or as server defaults
   `MCPG_TURBOVEC_OVERSAMPLE` / `_RERANK_MULTIPLIER` / `_SEARCH_K` / `_PROBES` (ranges validated against the
   extension's own). On clustered 100k x 64-d test data the extension's default (`oversample = 1`) recalled only about 27%
-  of the true top 10 and `oversample = 20` about 97%, with no error either way, so the result now carries a warning
+  of the true top 10 and `oversample = 20` (with `rerank_multiplier = 256` on a flat index) about 97%, with no error either way, so the result now carries a warning
   when `oversample` is left at 1 and a `settings_applied` field. Settings are applied with `SET LOCAL` inside the
   query's own read-only transaction and verified not to leak to later calls on the pooled connection.
 

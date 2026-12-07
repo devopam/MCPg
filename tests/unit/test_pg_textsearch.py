@@ -813,7 +813,7 @@ async def test_create_probes_the_primary() -> None:
 
 async def test_a_failed_concurrent_build_says_how_to_clean_up_the_invalid_index() -> None:
     db = _Database(fail_with=RuntimeError("deadlock detected"))
-    db.driver().handlers.append(("NOT ix.indisvalid", [{"invalid": 1}]))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": True, "building": False}]))
 
     with pytest.raises(TextSearchError) as excinfo:
         await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
@@ -956,10 +956,62 @@ async def test_maintenance_tool_targets_the_primary_only() -> None:
 
 async def test_a_failed_build_that_is_still_running_is_not_reported_as_a_leftover() -> None:
     db = _Database(fail_with=RuntimeError("deadlock detected"))
-    db.driver().handlers.append(("NOT ix.indisvalid", [{"building": True}]))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": True, "building": True}]))
 
     with pytest.raises(TextSearchError) as excinfo:
         await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
 
     message = str(excinfo.value)
     assert "still in progress" in message and "DROP INDEX" not in message
+
+
+async def test_a_same_named_invalid_index_elsewhere_is_a_name_conflict_not_a_leftover() -> None:
+    db = _Database(fail_with=RuntimeError("relation already exists"))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": False, "building": False}]))
+
+    with pytest.raises(TextSearchError) as excinfo:
+        await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    assert "another table or with another access method" in str(excinfo.value)
+    assert "DROP INDEX" not in str(excinfo.value)
+
+
+async def test_the_failed_build_lookup_is_scoped_to_this_table_database_and_access_method() -> None:
+    db = _Database(fail_with=RuntimeError("boom"))
+
+    with pytest.raises(TextSearchError):
+        await create_textsearch_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    sql, params, _ = db.driver().call_containing("NOT ix.indisvalid")
+    assert "am.amname = 'bm25'" in sql and "p.datname = current_database()" in sql
+    assert params == ["docs", "public", "docs_bm25"]
+
+
+async def test_a_search_survives_a_percent_sign_in_an_identifier() -> None:
+    odd = {**_INDEX_ROW, "schema": "s%x", "index": "i", "table": "t%x", "columns": ["b%dy"]}
+    driver = _Driver(handlers=[("AND n.nspname = %s", [odd]), ("to_bm25query", [])])
+
+    await textsearch_run(driver, schema="s%x", table="t%x", column="b%dy", index="i", query="q")  # type: ignore[arg-type]
+
+    sql, params, _ = driver.non_probe_calls()[-1]
+    assert 't."b%%dy"' in sql and '"s%%x"."t%%x"' in sql
+    assert sql.count("%s") == 5 and params is not None and len(params) == 5
+
+
+async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from mcpg.cache import CacheManager
+
+    clear = AsyncMock()
+    monkeypatch.setattr(CacheManager, "clear", clear)
+    routes = {"JOIN pg_namespace n ON n.oid = e.extnamespace": [{"schema": "public"}]}
+    server = create_server(_DDL, database=FakeDatabase(FakeRoutingDriver(routes), unmanaged_fail=True))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool(
+            "create_textsearch_index",
+            {"schema": "public", "table": "docs", "column": "body", "index_name": "i", "text_config": "english"},
+        )
+
+    assert result.is_error and "CREATE INDEX failed" in str(result.content)
+    clear.assert_awaited_once()

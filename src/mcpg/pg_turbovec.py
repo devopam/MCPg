@@ -44,8 +44,11 @@ Behaviour verified against pg_turbovec 2.16.4 on PostgreSQL 19.0 (see
 **Security posture.**
 
 * Every schema / table / column / index name is validated by
-  :func:`mcpg.identifiers.ensure_identifier` and quoted with doubled quotes; the
-  query vector and limit are bound parameters (the vector is sent as text and cast).
+  :func:`mcpg.identifiers.ensure_identifier` and quoted with doubled quotes (a ``%``
+  inside a quoted name is doubled when the statement carries bound parameters). The
+  query vector and limit are bound parameters (the vector is sent as text and cast);
+  when per-search tuning is applied the statement is multi-statement and cannot take
+  parameters, so the validated finite numbers are written in instead.
   Options are validated integers; the operator and operator class come from a
   fixed table, never from the caller.
 * Extension objects (the type, the operators, the operator classes and the
@@ -82,12 +85,19 @@ _LISTS_MIN, _LISTS_MAX = 0, 1_000_000
 _DIM_MAX = 65535
 _DIM_MULTIPLE = 8  # the extension indexes only multiples of 8 dimensions
 _TABLE_ALIAS = "t"
+
+
 # Added to every search so the setting is read on the same connection, in the same statement, as the query.
+def _pct(fragment: str) -> str:
+    """Escape ``%`` so an identifier containing it survives psycopg's placeholder parsing (params present only)."""
+    return fragment.replace("%", "%%")
+
+
 _SESSION_OVERSAMPLE = "current_setting('turbovec.oversample', true) AS session_oversample"
 _OVERSAMPLE_WARNING = (
     "turbovec.oversample is at its default of 1. On clustered 100k x 64-d data that recalled only about 27% of "
-    "the true top 10, and oversample=20 recalled about 97%. Pass oversample, set MCPG_TURBOVEC_OVERSAMPLE, or "
-    "set it per role or database; and measure recall on your own data."
+    "the true top 10, and oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass "
+    "oversample, set MCPG_TURBOVEC_OVERSAMPLE, or set it per role or database; and measure recall on your own data."
 )
 
 # metric -> (operator class, ordering operator). Fixed here, never from the caller.
@@ -238,7 +248,8 @@ class TurboVecTuning:
 
     ``oversample`` is the one that matters most: at its default of 1 a search recalled only
     about 27% of the true top 10 on clustered 100k x 64-d data, and 20 raised that to about
-    97% (see ``docs/pg_turbovec.md``). ``None`` leaves the session's own value alone.
+    97% (with ``rerank_multiplier = 256`` on a flat index; see ``docs/pg_turbovec.md``).
+    ``None`` leaves the session's own value alone.
     Ranges are the extension's own (read from ``pg_settings`` on 2.16.4).
     """
 
@@ -578,6 +589,13 @@ async def get_turbovec_status(driver: SqlDriver) -> TurboVecStatus:
     setting_rows = await driver.execute_query(f"SELECT {names}", force_readonly=True)
     cells = setting_rows[0].cells if setting_rows else {}
     settings = {name: str(cells[name]) for name in _TUNING_SETTINGS if cells.get(name) is not None}
+    # A value set with ALTER DATABASE / ALTER ROLE is visible to current_setting() as a placeholder before the
+    # library loads, but pg_settings lists no turbovec.* rows until it does (verified on 2.16.4), so that is the
+    # reliable "is the library loaded in this backend" signal.
+    loaded_rows = await driver.execute_query(
+        "SELECT count(*) AS n FROM pg_settings WHERE name LIKE 'turbovec.%'", force_readonly=True
+    )
+    library_loaded = (_maybe_int(loaded_rows[0].cells["n"]) or 0) > 0 if loaded_rows else False
     count_rows = await driver.execute_query(
         "SELECT count(*) AS n FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid "
         "JOIN pg_am am ON am.oid = i.relam WHERE am.amname = 'turbovec'",
@@ -590,13 +608,16 @@ async def get_turbovec_status(driver: SqlDriver) -> TurboVecStatus:
     ]
     if not available:
         notes.insert(0, "The extension is installed but its files are missing from the server; reinstall the package.")
-    if not settings:
-        notes.append("The turbovec.* settings are not visible in this session until the library is loaded (LOAD).")
+    if not library_loaded:
+        notes.append(
+            "The turbovec library is not loaded in this session yet (LOAD 'pg_turbovec' loads it); settings "
+            "listed here come from ALTER DATABASE / ALTER ROLE or are absent."
+        )
     return TurboVecStatus(
         installed=True,
         available=available,
         version=version,
-        library_loaded=bool(settings),
+        library_loaded=library_loaded,
         index_count=(_maybe_int(count_rows[0].cells["n"]) or 0) if count_rows else 0,
         settings=settings,
         notes=notes,
@@ -613,11 +634,14 @@ async def get_turbovec_index_health(driver: SqlDriver, schema: str, index: str) 
     await get_turbovec_index_metadata(driver, schema, index)
     ext = _quote_ident(await _require_extension_schema(driver))
     ref = f"{_quote_ident(schema)}.{_quote_ident(index)}"
+    # Resolve the name once: both reports must describe the same index even if it is dropped and recreated.
+    oid_rows = await driver.execute_query("SELECT %s::regclass::oid AS oid", params=[ref], force_readonly=True)
+    oid = int(oid_rows[0].cells["oid"]) if oid_rows else 0
     degradation = await driver.execute_query(
-        f"SELECT * FROM {ext}.index_degradation(%s::regclass::oid)", params=[ref], force_readonly=True
+        f"SELECT * FROM {ext}.index_degradation(%s::oid)", params=[oid], force_readonly=True
     )
     check = await driver.execute_query(
-        f"SELECT * FROM {ext}.turbovec_check(%s::regclass::oid)", params=[ref], force_readonly=True
+        f"SELECT * FROM {ext}.turbovec_check(%s::oid)", params=[oid], force_readonly=True
     )
     d = degradation[0].cells if degradation else {}
     c = check[0].cells if check else {}
@@ -705,7 +729,7 @@ async def turbovec_search(
     statement (a multi-statement call cannot take bound parameters); without
     tuning they stay bound parameters. ``warnings`` says when ``oversample`` is
     left at its default of 1, because that recalled only about 27% of the true
-    top 10 on clustered 100k x 64-d data (20 recalled about 97%).
+    top 10 on clustered 100k x 64-d data (20, with ``rerank_multiplier = 256`` on a flat index, recalled about 97%).
 
     Raises:
         TurboVecError: extension missing, invalid arguments or tuning, an
@@ -742,10 +766,12 @@ async def turbovec_search(
         )
         params = None
     else:
-        distance = f"{expression} OPERATOR({ext}.{operator}) %s::{ext}.vector"
+        # With bound parameters psycopg parses the SQL text for placeholders, so a literal % inside a quoted
+        # identifier must be doubled. (The tuned form above sends no parameters, so it needs no escaping.)
+        distance = f"{_pct(expression)} OPERATOR({_pct(ext)}.{operator}) %s::{_pct(ext)}.vector"
         sql = (
-            f"SELECT {projection}{distance} AS distance, {_SESSION_OVERSAMPLE} "
-            f"{from_clause}ORDER BY {distance} LIMIT %s"
+            f"SELECT {_pct(projection)}{distance} AS distance, {_SESSION_OVERSAMPLE} "
+            f"{_pct(from_clause)}ORDER BY {distance} LIMIT %s"
         )
         params = [vector_text, vector_text, limit]
     try:
@@ -882,7 +908,7 @@ async def create_turbovec_index(
     try:
         await database.run_unmanaged(sql)
     except Exception as exc:
-        hint = await _invalid_index_hint(database, schema, index) if concurrently else ""
+        hint = await _invalid_index_hint(database, schema, table, index) if concurrently else ""
         raise TurboVecError(f"CREATE INDEX failed: {exc}.{hint}") from exc
     return CreateTurboVecIndexResult(
         table_schema=schema,
@@ -898,33 +924,44 @@ async def create_turbovec_index(
     )
 
 
-async def _invalid_index_hint(database: Database, schema: str, index: str) -> str:
-    """Describe an INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort).
+async def _invalid_index_hint(database: Database, schema: str, table: str, index: str) -> str:
+    """Describe what a failed CREATE INDEX CONCURRENTLY left behind (best-effort, advisory only).
 
-    An index that is not yet valid is also what another session's *running* build looks like, so
-    ``pg_stat_progress_create_index`` is consulted first: dropping a build in progress would be wrong advice.
+    The lookup is scoped to this table and to the turbovec access method, so an unrelated index that merely
+    shares the name is reported as a name conflict and never as something to drop. An index that is not yet valid
+    is also what another session's *running* build looks like; ``pg_stat_progress_create_index`` shows builds in
+    this database, but PostgreSQL hides rows from other roles, so a leftover is only *probably* a leftover and
+    the advice says to confirm no build is running first.
     """
     try:
         rows = await database.driver().execute_query(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = c.oid) AS building "
-            "FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
-            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "SELECT (t.relname = %s AND am.amname = 'turbovec') AS ours, "
+            "EXISTS (SELECT 1 FROM pg_stat_progress_create_index p "
+            "WHERE p.index_relid = c.oid AND p.datname = current_database()) AS building "
+            "FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid JOIN pg_class t ON t.oid = ix.indrelid "
+            "JOIN pg_am am ON am.oid = c.relam JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = %s AND c.relname = %s AND NOT ix.indisvalid",
-            params=[schema, index],
+            params=[table, schema, index],
             force_readonly=False,
         )
     except Exception:
         return ""
     if not rows:
         return ""
+    if not rows[0].cells.get("ours"):
+        return (
+            f" An INVALID index named {schema}.{index} already exists on another table or with another access "
+            "method; choose a different index name (it was not created by this request)."
+        )
     if rows[0].cells.get("building"):
         return (
             f" An index named {schema}.{index} exists and a build of it is still in progress (another session may "
             "be creating it); wait for it to finish instead of dropping it."
         )
     return (
-        f" An INVALID index named {schema}.{index} was left behind; drop it (DROP INDEX CONCURRENTLY "
-        f"{_quote_ident(schema)}.{_quote_ident(index)}) before retrying."
+        f" An INVALID index named {schema}.{index} was left behind. Confirm no CREATE INDEX is still running "
+        "(pg_stat_activity; pg_stat_progress_create_index hides builds run by other roles), then drop it "
+        f"(DROP INDEX CONCURRENTLY {_quote_ident(schema)}.{_quote_ident(index)}) before retrying."
     )
 
 

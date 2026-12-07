@@ -207,14 +207,23 @@ async def test_metadata_errors_when_missing_or_the_extension_is_absent_or_the_na
 
 
 def _status_driver(
-    *, installed: bool = True, available: bool = True, loaded: bool = True, version: str = "2.16.4"
+    *,
+    installed: bool = True,
+    available: bool = True,
+    loaded: bool = True,
+    configured: bool = False,
+    version: str = "2.16.4",
 ) -> _Driver:
+    """``configured``: a value set with ALTER DATABASE is visible to current_setting() even when not loaded."""
     settings = {"oversample": "1", "probes": "16", "search_k": "32"} if loaded else {}
+    if configured and not loaded:
+        settings = {"oversample": "20"}
     return _Driver(
         handlers=[
             ("SELECT extversion", [{"extversion": version}] if installed else []),
             ("pg_available_extensions", [{"default_version": "2.16.4"}] if available else []),
             ("current_setting('turbovec.", [settings]),
+            ("FROM pg_settings WHERE name LIKE", [{"n": 22 if loaded else 0}]),
             ("count(*) AS n", [{"n": 2}]),
         ]
     )
@@ -253,6 +262,16 @@ async def test_status_explains_that_the_settings_need_the_library_loaded() -> No
     assert any("LOAD" in n for n in status.notes)
 
 
+async def test_a_configured_value_does_not_make_the_library_look_loaded() -> None:
+    # ALTER DATABASE ... SET turbovec.oversample = 20 is visible to current_setting() before the library loads, but
+    # pg_settings lists no turbovec.* rows until it does (verified on 2.16.4).
+    status = await get_turbovec_status(_status_driver(loaded=False, configured=True))  # type: ignore[arg-type]
+
+    assert status.settings == {"oversample": "20"}
+    assert status.library_loaded is False
+    assert any("not loaded in this session" in n for n in status.notes)
+
+
 async def test_status_notes_when_the_installed_extensions_files_are_gone() -> None:
     status = await get_turbovec_status(_status_driver(available=False))  # type: ignore[arg-type]
 
@@ -269,6 +288,7 @@ def _health_driver() -> _Driver:
     return _Driver(
         handlers=[
             (_BY_INDEX, [_index_row()]),
+            ("SELECT %s::regclass::oid", [{"oid": 4242}]),
             (
                 "index_degradation(",
                 [
@@ -318,7 +338,18 @@ async def test_health_calls_the_extension_schema_qualified_with_a_bound_quoted_n
 
     sql, params, readonly = driver.call_containing("index_degradation(")
     assert sql.startswith('SELECT * FROM "turbovec".index_degradation(')
-    assert params == ['"public"."items_emb_ip"'] and readonly is True
+    assert params == [4242] and readonly is True
+    assert driver.call_containing("SELECT %s::regclass::oid")[1] == ['"public"."items_emb_ip"']
+
+
+async def test_health_resolves_the_index_name_once_so_both_reports_describe_the_same_index() -> None:
+    driver = _health_driver()
+
+    await get_turbovec_index_health(driver, "public", "items_emb_ip")  # type: ignore[arg-type]
+
+    resolutions = [c for c in driver.calls if "::regclass" in c[0]]
+    assert len(resolutions) == 1  # the other two calls use the resolved oid
+    assert driver.call_containing("turbovec_check(")[1] == [4242]
 
 
 async def test_health_needs_an_existing_turbovec_index() -> None:
@@ -647,7 +678,7 @@ async def test_create_probes_the_primary() -> None:
 
 async def test_create_wraps_ddl_failures_and_explains_a_leftover_invalid_index() -> None:
     db = _Database(fail_with=RuntimeError("turbovec ambuild: dim mismatch"))
-    db.driver().handlers.append(("NOT ix.indisvalid", [{"invalid": 1}]))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": True, "building": False}]))
 
     with pytest.raises(TurboVecError) as excinfo:
         await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
@@ -655,6 +686,8 @@ async def test_create_wraps_ddl_failures_and_explains_a_leftover_invalid_index()
     message = str(excinfo.value)
     assert "CREATE INDEX failed: turbovec ambuild: dim mismatch" in message
     assert 'DROP INDEX CONCURRENTLY "public"."items_emb_ip"' in message
+    # pg_stat_progress_create_index hides other roles' builds, so the advice says to confirm first.
+    assert "Confirm no CREATE INDEX is still running" in message
 
 
 async def test_a_failed_build_without_a_leftover_index_adds_no_hint() -> None:
@@ -1070,7 +1103,7 @@ async def test_a_quoted_column_name_is_matched_the_way_postgres_renders_it() -> 
 
 async def test_a_failed_build_that_is_still_running_is_not_reported_as_a_leftover() -> None:
     db = _Database(fail_with=RuntimeError("could not create unique index"))
-    db.driver().handlers.append(("NOT ix.indisvalid", [{"building": True}]))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": True, "building": True}]))
 
     with pytest.raises(TurboVecError) as excinfo:
         await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
@@ -1085,3 +1118,76 @@ async def test_the_identifier_quoting_goes_through_the_shared_helper() -> None:
     with pytest.raises(TurboVecError):
         await create_turbovec_index(db, schema="s", table="t", column="c", index="x" * 64)  # type: ignore[arg-type]
     assert db.ddl == []
+
+
+async def test_an_invalid_index_of_the_same_name_on_another_table_is_a_name_conflict_not_a_leftover() -> None:
+    db = _Database(fail_with=RuntimeError("relation already exists"))
+    db.driver().handlers.append(("NOT ix.indisvalid", [{"ours": False, "building": False}]))
+
+    with pytest.raises(TurboVecError) as excinfo:
+        await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    message = str(excinfo.value)
+    assert "another table or with another access method" in message and "DROP INDEX" not in message
+
+
+async def test_the_failed_build_lookup_is_scoped_to_this_table_this_database_and_the_turbovec_access_method() -> None:
+    db = _Database(fail_with=RuntimeError("boom"))
+
+    with pytest.raises(TurboVecError):
+        await create_turbovec_index(db, **_CREATE)  # type: ignore[arg-type]
+
+    sql, params, readonly = db.driver().call_containing("NOT ix.indisvalid")
+    assert "am.amname = 'turbovec'" in sql and "p.datname = current_database()" in sql
+    assert params == ["items", "public", "items_emb_ip"] and readonly is False
+
+
+async def test_an_untuned_search_survives_a_percent_sign_in_an_identifier() -> None:
+    # psycopg parses SQL that carries parameters for placeholders; a literal % in a quoted name must be doubled.
+    driver = _search_driver(index_rows=[_index_row(columns=["e%m"])])
+
+    await turbovec_search(
+        driver,  # type: ignore[arg-type]
+        schema="s%x",
+        table="t%x",
+        column="e%m",
+        query_vector=[1.0],
+        columns=["c%d"],
+    )
+
+    sql, params, _ = driver.call_containing("AS distance")
+    assert 't."e%%m"' in sql and '"s%%x"."t%%x"' in sql and 't."c%%d" AS "c_0"' in sql
+    assert sql.count("%s") == 3 and params is not None and len(params) == 3  # the real placeholders are intact
+
+
+async def test_a_tuned_search_sends_identifiers_unescaped_because_it_has_no_parameters() -> None:
+    driver = _search_driver(index_rows=[_index_row(columns=["e%m"])])
+
+    await turbovec_search(  # type: ignore[arg-type]
+        driver, **{**_SEARCH, "column": "e%m", "table": "t%x"}, tuning=TurboVecTuning(oversample=20)
+    )
+
+    sql, params, _ = driver.call_containing("AS distance")
+    assert params is None and 't."e%m"' in sql and "%%" not in sql
+
+
+async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A failed concurrent build can leave an INVALID index, so cached catalog reads may be stale.
+    from unittest.mock import AsyncMock
+
+    from mcpg.cache import CacheManager
+
+    clear = AsyncMock()
+    monkeypatch.setattr(CacheManager, "clear", clear)
+    routes = {
+        "JOIN pg_namespace n ON n.oid = e.extnamespace": [{"schema": "turbovec"}],
+        "FROM pg_attribute a": [{"typname": "vector", "type_schema": "turbovec", "type_extension": "pg_turbovec"}],
+    }
+    server = create_server(_DDL, database=FakeDatabase(FakeRoutingDriver(routes), unmanaged_fail=True))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool(
+            "create_turbovec_index", {"schema": "public", "table": "items", "column": "emb", "index_name": "i"}
+        )
+
+    assert result.is_error and "CREATE INDEX failed" in str(result.content)
+    clear.assert_awaited_once()

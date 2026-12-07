@@ -19,6 +19,7 @@ The expectations below were first established by hand against pg_textsearch
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -104,11 +105,16 @@ async def docs_schema(connected_database: Database) -> AsyncIterator[str]:
     database = connected_database
     if not await _available(database):
         pytest.skip("pg_textsearch is not available on this server")
-    try:
-        await database.run_unmanaged("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
-    except psycopg.Error as exc:
-        # Without shared_preload_libraries this fails with "library not loaded".
-        pytest.skip(f"cannot create the pg_textsearch extension here: {exc}")
+    # Remember what this fixture installs so teardown restores the database: otherwise a second run against the
+    # same DSN would find the extension already present and skip the extension-absent tests.
+    created_here = False
+    if not await _installed(database):
+        try:
+            await database.run_unmanaged("CREATE EXTENSION pg_textsearch")
+            created_here = True
+        except psycopg.Error as exc:
+            # Without shared_preload_libraries this fails with "library not loaded".
+            pytest.skip(f"cannot create the pg_textsearch extension here: {exc}")
     schema = f"mcpg_ts_it_{uuid.uuid4().hex[:10]}"
     await database.run_unmanaged(f"CREATE SCHEMA {schema}")
     try:
@@ -124,6 +130,10 @@ async def docs_schema(connected_database: Database) -> AsyncIterator[str]:
         yield schema
     finally:
         await database.run_unmanaged(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        if created_here:
+            # Another test's objects may still depend on it; the next run will simply reuse it.
+            with contextlib.suppress(psycopg.Error):
+                await database.run_unmanaged("DROP EXTENSION IF EXISTS pg_textsearch")
 
 
 def _run_args(schema: str, index: str = "docs_bm25") -> dict[str, Any]:

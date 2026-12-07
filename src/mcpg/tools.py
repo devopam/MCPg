@@ -4372,19 +4372,21 @@ def _register_pg_textsearch_ddl(server: MCPServer[AppContext]) -> None:
         settings = ctx.request_context.lifespan_context.settings
         pg_textsearch.require_untenanted(settings.default_role, settings.allowed_roles)
         database = ctx.request_context.lifespan_context.database
-        result = await pg_textsearch.create_textsearch_index(
-            database,
-            schema=schema,
-            table=table,
-            column=column,
-            index=index_name,
-            text_config=text_config,
-            k1=k1,
-            b=b,
-            concurrently=concurrently,
-        )
-        await ctx.request_context.lifespan_context.cache.clear()
-        return result
+        try:
+            return await pg_textsearch.create_textsearch_index(
+                database,
+                schema=schema,
+                table=table,
+                column=column,
+                index=index_name,
+                text_config=text_config,
+                k1=k1,
+                b=b,
+                concurrently=concurrently,
+            )
+        finally:
+            # A failed concurrent build can leave an INVALID index behind, so the catalog may have changed.
+            await ctx.request_context.lifespan_context.cache.clear()
 
 
 def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
@@ -4476,7 +4478,8 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
             "is 1..1000. Rows with a NULL distance are dropped. Read-only. "
             "RECALL: at the extension's default (turbovec.oversample = 1) a "
             "search recalled only about 27% of the true top 10 on clustered "
-            "100k x 64-d data; oversample=20 recalled about 97%. Pass "
+            "100k x 64-d data; oversample=20 (with rerank_multiplier=256 on a "
+            "flat index) recalled about 97%. Pass "
             "``oversample`` (1..100), ``rerank_multiplier`` (1..1024), "
             "``search_k`` (1..100000) or ``probes`` (1..65536, IVF only) to set "
             "that turbovec.* setting for this one query (applied with SET LOCAL, "
@@ -4573,20 +4576,22 @@ def _register_pg_turbovec_ddl(server: MCPServer[AppContext]) -> None:
         settings = ctx.request_context.lifespan_context.settings
         pg_turbovec.require_untenanted(settings.default_role, settings.allowed_roles)
         database = ctx.request_context.lifespan_context.database
-        result = await pg_turbovec.create_turbovec_index(
-            database,
-            schema=schema,
-            table=table,
-            column=column,
-            index=index_name,
-            metric=metric,
-            bit_width=bit_width,
-            lists=lists,
-            dim=dim,
-            concurrently=concurrently,
-        )
-        await ctx.request_context.lifespan_context.cache.clear()
-        return result
+        try:
+            return await pg_turbovec.create_turbovec_index(
+                database,
+                schema=schema,
+                table=table,
+                column=column,
+                index=index_name,
+                metric=metric,
+                bit_width=bit_width,
+                lists=lists,
+                dim=dim,
+                concurrently=concurrently,
+            )
+        finally:
+            # A failed concurrent build can leave an INVALID index behind, so the catalog may have changed.
+            await ctx.request_context.lifespan_context.cache.clear()
 
 
 def _register_pg_search_reads(server: MCPServer[AppContext]) -> None:

@@ -20,14 +20,15 @@ extension's own message are called out.
 | Data | 20,000 uniform random 64-d vectors and 100,000 clustered 64-d vectors (100 cluster centres plus noise) for recall; 300 8-d vectors in the integration test |
 | License / metadata | Apache-2.0, read from the source; the control file sets `schema = 'turbovec'`, `relocatable = false`, `superuser = false` |
 
-Reproduce it (the source is built inside the container only). Save as `Dockerfile`:
+Reproduce it (the source is built inside the container only). Save this as `Dockerfile.pgtv` (not `Dockerfile`: the
+repository root already has one) and build with `-f`:
 
 ```dockerfile
 FROM postgres:19
 ENV DEBIAN_FRONTEND=noninteractive CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup PATH=/root/.cargo/bin:$PATH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential git ca-certificates curl pkg-config libssl-dev \
-      clang libclang-dev libreadline-dev zlib1g-dev bison flex postgresql-server-dev-19 \
+      clang libclang-dev libreadline-dev zlib1g-dev bison flex postgresql-server-dev-19 postgresql-19-pgvector \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
 RUN git clone --depth 1 --branch v2.16.4 https://codeberg.org/gregburd/pg_turbovec /src
@@ -38,7 +39,7 @@ RUN cd /src && cargo pgrx install --release --pg-config /usr/lib/postgresql/19/b
 ```
 
 ```bash
-docker build -t pgtv-try .          # about 3 minutes on a laptop
+docker build -f Dockerfile.pgtv -t pgtv-try .   # about 3 minutes on a laptop
 docker run -d --name pgtv -e POSTGRES_PASSWORD=pw -p 55450:5432 pgtv-try
 MCPG_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:55450/postgres \
   uv run pytest tests/integration/test_pg_turbovec_integration.py -v
@@ -157,9 +158,14 @@ mattered as arguments, and the server can carry defaults for them.
   result (for one query: 3 of the true top 10 at defaults, 10 of 10 with `oversample = 20`, `rerank_multiplier = 256`).
   A multi-statement call cannot take bound parameters, so in this form the query vector (validated finite numbers) and the
   limit (a validated integer) are written into the statement; without tuning they remain bound parameters.
+  (A `%` inside a quoted identifier is doubled in the bound form, otherwise psycopg reads it as a placeholder; verified
+  with a table named `t%x` **[test]**.)
 * **The result says what happened:** `settings_applied` lists the values set for that query, and `warnings` carries a
-  reminder whenever `oversample` is effectively 1, because that is the case that recalled about 27%.
-* **Operator-level alternative:** set it for every client instead, with
+  reminder whenever `oversample` is effectively 1, because that is the case that recalled about 27%. The value is read
+  in the same statement as the search (same connection, after any `SET LOCAL`). If the search returns **no rows** there is
+  nothing to read it from, so the warning falls back to what was requested for that call (and warns when nothing was).
+* **Operator-level alternative** (such a setting also appears in `get_turbovec_status` before the library is loaded;
+  `library_loaded` is derived from `pg_settings`, which lists no `turbovec.*` rows until it is): set it for every client instead, with
   `ALTER DATABASE mydb SET turbovec.oversample = 20` or `ALTER ROLE app IN DATABASE mydb SET turbovec.oversample = 20`.
   Verified that such a setting is visible in a **fresh** session before the library is loaded and survives `LOAD`;
   the warning is not shown when the session already has a value above 1.
@@ -224,7 +230,8 @@ can use an index, an `INVALID` index, one still being built, and a partial index
 are not counted **[test]**, and a quoted column name is matched the way PostgreSQL renders it.
 
 `enable_extension('pg_turbovec')` works (no preload step). The tools call every extension object schema-qualified,
-validate and quote every identifier, bind the query vector, and run reads in a read-only transaction.
+validate and quote every identifier, and run reads in a read-only transaction. The query vector is a bound parameter
+when no tuning is applied; with tuning it is written into the statement as validated finite numbers (see above).
 
 ## Not verified
 

@@ -19,6 +19,7 @@ The expectations below were first established by hand against pg_turbovec
 
 from __future__ import annotations
 
+import contextlib
 import random
 import uuid
 from collections.abc import AsyncIterator
@@ -26,6 +27,7 @@ from collections.abc import AsyncIterator
 import psycopg
 import pytest
 
+from mcpg.config import load_settings
 from mcpg.database import Database
 from mcpg.pg_turbovec import (
     _LIST_INDEXES_SQL,
@@ -93,17 +95,26 @@ async def items_schema(connected_database: Database) -> AsyncIterator[str]:
     database = connected_database
     if not await _available(database, "pg_turbovec"):
         pytest.skip("pg_turbovec is not available on this server")
-    try:
-        await database.run_unmanaged("CREATE EXTENSION IF NOT EXISTS pg_turbovec")
-    except psycopg.Error as exc:
-        pytest.skip(f"cannot create the pg_turbovec extension here: {exc}")
+    # Remember what this fixture installs so teardown restores the database: otherwise a second run against
+    # the same DSN would find the extension already present and skip the extension-absent tests.
+    created: list[str] = []
+    if not await _installed(database):
+        try:
+            await database.run_unmanaged("CREATE EXTENSION pg_turbovec")
+        except psycopg.Error as exc:
+            pytest.skip(f"cannot create the pg_turbovec extension here: {exc}")
+        created.append("pg_turbovec")
     has_pgvector = False
     if await _available(database, "vector"):
-        try:
-            await database.run_unmanaged("CREATE EXTENSION IF NOT EXISTS vector")
+        if await _exists(database, "SELECT 1 FROM pg_extension WHERE extname = 'vector'"):
             has_pgvector = True
-        except psycopg.Error:
-            has_pgvector = False
+        else:
+            try:
+                await database.run_unmanaged("CREATE EXTENSION vector")
+                created.append("vector")
+                has_pgvector = True
+            except psycopg.Error:
+                has_pgvector = False
 
     schema = f"mcpg_tv_it_{uuid.uuid4().hex[:10]}"
     await database.run_unmanaged(f"CREATE SCHEMA {schema}")
@@ -123,6 +134,10 @@ async def items_schema(connected_database: Database) -> AsyncIterator[str]:
         yield f"{schema}|{int(database_state)}"
     finally:
         await database.run_unmanaged(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        for name in reversed(created):  # pg_turbovec was created first, so it is dropped last
+            # Another test's objects may still depend on it; the next run will simply reuse it.
+            with contextlib.suppress(psycopg.Error):
+                await database.run_unmanaged(f"DROP EXTENSION IF EXISTS {name}")
 
 
 def _split(fixture_value: str) -> tuple[str, bool]:
@@ -279,55 +294,82 @@ async def _vector_of(driver: object, schema: str, row_id: int) -> list[float]:
 
 
 async def test_per_call_and_default_tuning_apply_to_one_query_and_do_not_leak(
-    connected_database: Database, items_schema: str
+    connected_database: Database, items_schema: str, database_url: str
 ) -> None:
-    """``SET LOCAL turbovec.x = n; SELECT ...`` works through the driver and stays inside that query."""
+    """``SET LOCAL turbovec.x = n; SELECT ...`` works through the driver and stays inside that query.
+
+    The no-leak check uses a pool of exactly one connection, so the baseline probe, the tuned searches and the
+    final probe all run on the *same* backend: if a setting were retained, the final probe would see it.
+    """
     schema, _ = _split(items_schema)
-    driver = connected_database.driver()
     await create_turbovec_index(connected_database, schema=schema, table="items", column="emb", index="items_emb_ip")
-    query = await _vector_of(driver, schema, 5)
-    args = {"schema": schema, "table": "items", "column": "emb", "query_vector": query, "columns": ["id"], "limit": 5}
+    single = Database(
+        load_settings({"MCPG_DATABASE_URL": database_url, "MCPG_POOL_MIN_SIZE": "1", "MCPG_POOL_MAX_SIZE": "1"})
+    )
+    await single.connect()
+    try:
+        driver = single.driver()
+        query = await _vector_of(driver, schema, 5)
+        args = {
+            "schema": schema,
+            "table": "items",
+            "column": "emb",
+            "query_vector": query,
+            "columns": ["id"],
+            "limit": 5,
+        }
 
-    async def session_oversample() -> str | None:
-        rows = await driver.execute_query(
-            "SELECT current_setting('turbovec.oversample', true) AS v", force_readonly=True
+        async def session_oversample() -> str | None:
+            rows = await driver.execute_query(
+                "SELECT current_setting('turbovec.oversample', true) AS v", force_readonly=True
+            )
+            return rows[0].cells["v"]
+
+        baseline = await session_oversample()
+        # The target database may already set oversample (ALTER DATABASE ... SET), so the expectation follows it.
+        baseline_is_low = baseline is None or float(baseline) <= 1.0
+
+        # Without tuning the session's own value applies; the result warns exactly when that is the low default.
+        plain = await turbovec_search(driver, **args)
+        assert plain.settings_applied == {}
+        warned = any("turbovec.oversample is at its default of 1" in w for w in plain.warnings)
+        assert warned is baseline_is_low
+
+        # Per-call tuning is applied, reported, and removes the warning.
+        tuned = await turbovec_search(
+            driver, **args, tuning=TurboVecTuning(oversample=20, rerank_multiplier=256, search_k=100, probes=4)
         )
-        return rows[0].cells["v"]
+        assert tuned.settings_applied == {
+            "oversample": "20.0",
+            "rerank_multiplier": "256.0",
+            "search_k": "100",
+            "probes": "4",
+        }
+        assert not any("oversample" in w for w in tuned.warnings)
+        assert len(tuned.hits) == 5  # the call works; that it changes neighbours is shown on clustered data below
 
-    baseline = await session_oversample()
+        # An explicit oversample of 1 still warns, even though it was passed on purpose.
+        explicit_one = await turbovec_search(driver, **args, tuning=TurboVecTuning(oversample=1))
+        assert any("oversample is at its default of 1" in w for w in explicit_one.warnings)
 
-    # Without tuning the extension's default applies and the result says so.
-    plain = await turbovec_search(driver, **args)
-    assert plain.settings_applied == {}
-    assert any("turbovec.oversample is at its default of 1" in w for w in plain.warnings)
+        # Server-wide defaults fill in; the per-call value still wins.
+        both = await turbovec_search(
+            driver, **args, tuning=TurboVecTuning(search_k=50), defaults=TurboVecTuning(oversample=8, search_k=900)
+        )
+        assert both.settings_applied == {"oversample": "8.0", "search_k": "50"}
 
-    # Per-call tuning is applied, reported, and removes the warning.
-    tuned = await turbovec_search(
-        driver, **args, tuning=TurboVecTuning(oversample=20, rerank_multiplier=256, search_k=100, probes=4)
-    )
-    assert tuned.settings_applied == {
-        "oversample": "20.0",
-        "rerank_multiplier": "256.0",
-        "search_k": "100",
-        "probes": "4",
-    }
-    assert not any("oversample" in w for w in tuned.warnings)
-    assert len(tuned.hits) == 5  # the call works; that it changes neighbours is shown on clustered data below
+        # None of it leaked onto the (single) pooled connection: the session value is what it was before.
+        assert await session_oversample() == baseline
 
-    # Server-wide defaults fill in; the per-call value still wins.
-    both = await turbovec_search(
-        driver, **args, tuning=TurboVecTuning(search_k=50), defaults=TurboVecTuning(oversample=8, search_k=900)
-    )
-    assert both.settings_applied == {"oversample": "8.0", "search_k": "50"}
-
-    # None of it leaked onto the pooled connection: the session value is what it was before.
-    assert await session_oversample() == baseline
-
-    # And the setting really reaches the query: it is visible inside the same call.
-    seen = await driver.execute_query(
-        "SET LOCAL turbovec.oversample = 20; SELECT current_setting('turbovec.oversample') AS v", force_readonly=True
-    )
-    assert seen[0].cells["v"] == "20"
+        # And the setting really reaches the query: it is visible inside the same call.
+        seen = await driver.execute_query(
+            "SET LOCAL turbovec.oversample = 20; SELECT current_setting('turbovec.oversample') AS v",
+            force_readonly=True,
+        )
+        assert seen[0].cells["v"] == "20"
+        assert await session_oversample() == baseline  # and still not retained afterwards
+    finally:
+        await single.close()
 
 
 async def test_tuning_changes_which_neighbours_a_clustered_search_returns(
@@ -382,7 +424,16 @@ async def test_tuning_changes_which_neighbours_a_clustered_search_returns(
         truth = await exact(vector)
         default_overlap += len(truth & await ids(vector))
         tuned_overlap += len(truth & await ids(vector, oversample=20, rerank_multiplier=256, search_k=2000))
-    assert tuned_overlap >= default_overlap
+    # Both searches must be running through the turbovec index (an exact scan would make them identical).
+    plan = await driver.execute_query(
+        "EXPLAIN (COSTS OFF) "
+        f'SELECT id FROM {schema}.clustered ORDER BY emb OPERATOR("turbovec".<#>) '
+        f"""'[{",".join("0" for _ in range(dim))}]'::"turbovec".vector LIMIT 10""",
+        force_readonly=True,
+    )
+    assert any("Index Scan using clustered_ip" in str(r.cells) for r in plan or []), plan
+    # On this dataset the default setting misses most true neighbours and the tuned one finds them.
+    assert tuned_overlap > default_overlap
     assert tuned_overlap >= 0.9 * 10 * 15  # with the knobs raised, recall is high
 
 
@@ -449,3 +500,28 @@ async def _vector_of_table(driver: object, schema: str, table: str, row_id: int)
         f"SELECT emb::text AS t FROM {schema}.{table} WHERE id = %s", params=[row_id], force_readonly=True
     )
     return [float(x) for x in rows[0].cells["t"].strip("[]").split(",")]
+
+
+async def test_a_percent_sign_in_identifiers_works_for_untuned_and_tuned_searches(
+    connected_database: Database, items_schema: str
+) -> None:
+    """psycopg parses SQL that carries parameters for placeholders, so ``%`` in a quoted name must be doubled."""
+    schema, _ = _split(items_schema)
+    driver = connected_database.driver()
+    await connected_database.run_unmanaged(f'CREATE TABLE {schema}."t%x" (id int PRIMARY KEY, "e%m" turbovec.vector)')
+    await connected_database.run_unmanaged(
+        f"""INSERT INTO {schema}."t%x" VALUES (1, '[1,2,3,4,5,6,7,8]'), (2, '[8,7,6,5,4,3,2,1]')"""
+    )
+    args = {
+        "schema": schema,
+        "table": "t%x",
+        "column": "e%m",
+        "query_vector": [1.0] * 8,
+        "columns": ["id"],
+        "limit": 2,
+    }
+
+    untuned = await turbovec_search(driver, **args)
+    tuned = await turbovec_search(driver, **args, tuning=TurboVecTuning(oversample=20))
+
+    assert {h.row["id"] for h in untuned.hits} == {1, 2} == {h.row["id"] for h in tuned.hits}

@@ -322,7 +322,8 @@ class Settings:
     # Server-wide defaults for pg_turbovec searches (``MCPG_TURBOVEC_*``), applied with ``SET LOCAL`` to
     # each ``turbovec_search`` call; a per-call argument overrides them. ``None`` = leave the extension's own
     # setting alone. The extension's default ``oversample`` of 1 recalled only ~27% of the true top 10 on
-    # clustered data, so operators are encouraged to set it (see docs/pg_turbovec.md).
+    # clustered data (oversample 20 with rerank_multiplier 256 on a flat index: ~97%), so operators are
+    # encouraged to set it (see docs/pg_turbovec.md).
     turbovec_oversample: float | None = None
     turbovec_rerank_multiplier: float | None = None
     turbovec_search_k: int | None = None
