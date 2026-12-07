@@ -139,20 +139,39 @@ class DbConnPool:
         self.pool: AsyncConnectionPool | None = None
         self._is_valid = False
         self._last_error: str | None = None
-        # Serialises (re)building the pool: without it, overlapping callers each
-        # see ``_is_valid`` False and close the pool another caller is opening.
+        # Serialises (re)building and closing the pool: without it, overlapping
+        # callers each see ``_is_valid`` False and close the pool another caller
+        # is opening, and ``close()`` could clear a pool mid-open.
         self._connect_lock = asyncio.Lock()
+        # Callers queued on the lock share one failed attempt instead of each
+        # repeating a slow connect during an outage: the generation bumps on
+        # every attempt, and a failed one leaves its error for the waiters.
+        self._open_generation = 0
+        self._open_error: ValueError | None = None
 
     async def pool_connect(self, connection_url: str | None = None) -> AsyncConnectionPool:
         """Open (once) and return the pool, testing it with ``SELECT 1``."""
         if self.pool and self._is_valid:
             return self.pool
 
+        generation = self._open_generation
         async with self._connect_lock:
             # Another caller may have rebuilt the pool while we waited.
             if self.pool and self._is_valid:
                 return self.pool
-            return await self._open_pool(connection_url)
+            # Or tried and failed while we waited: share that failure.
+            if self._open_generation != generation and self._open_error is not None:
+                raise ValueError(str(self._open_error)) from self._open_error
+            try:
+                pool = await self._open_pool(connection_url)
+            except ValueError as exc:
+                self._open_error = exc
+                raise
+            else:
+                self._open_error = None
+                return pool
+            finally:
+                self._open_generation += 1
 
     async def _open_pool(self, connection_url: str | None) -> AsyncConnectionPool:
         url = connection_url or self.connection_url
@@ -162,34 +181,44 @@ class DbConnPool:
             self._last_error = "Database connection URL not provided"
             raise ValueError(self._last_error)
 
-        # Close any existing pool before creating a new one.
-        await self.close()
+        # Close any existing pool before creating a new one (the caller holds the lock).
+        await self._close_pool()
 
         try:  # pragma: no cover - real psycopg pool open; integration-tested
-            self.pool = AsyncConnectionPool(
+            new_pool = AsyncConnectionPool(
                 conninfo=url,
                 min_size=self.min_size,
                 max_size=self.max_size,
                 check=AsyncConnectionPool.check_connection if self.check_connections else None,
                 open=False,  # open explicitly below
             )
-            await self.pool.open()
+            self.pool = new_pool
+            await new_pool.open()
 
             # Prove the pool works before handing it out.
-            async with self.pool.connection() as conn, conn.cursor() as cursor:
+            async with new_pool.connection() as conn, conn.cursor() as cursor:
                 await cursor.execute("SELECT 1")
 
             self._is_valid = True
             self._last_error = None
-            return self.pool
+            return new_pool
         except Exception as e:
             self._is_valid = False
             self._last_error = str(e)
-            await self.close()
+            await self._close_pool()
             raise ValueError(f"Connection attempt failed: {obfuscate_password(str(e))}") from e
 
     async def close(self) -> None:
-        """Close the pool if open; swallow shutdown errors."""
+        """Close the pool if open; swallow shutdown errors.
+
+        Waits for any in-flight open to finish first, so it never clears a
+        pool that another task is still opening.
+        """
+        async with self._connect_lock:
+            await self._close_pool()
+
+    async def _close_pool(self) -> None:
+        """Close the pool without taking the lock (callers hold it)."""
         if self.pool:
             try:
                 await self.pool.close()
@@ -258,9 +287,11 @@ class SqlDriver:
 
         ``force_readonly`` wraps execution in ``BEGIN TRANSACTION READ ONLY``
         so the server rejects any write the statement attempts. On a pool a
-        connection is checked out per call; on error the pool is marked
-        invalid (or a direct connection is dropped) and the exception
-        re-raised.
+        connection is checked out per call. On a connection-level error (see
+        :func:`_is_connection_level_error`) the pool is marked invalid so the
+        next call rebuilds it, or a direct connection is dropped; SQL,
+        validation and pool-timeout errors leave it alone. The exception is
+        always re-raised.
 
         ``row_limit``, when given, bounds the fetch itself: at most
         ``row_limit`` rows are pulled from the cursor via ``fetchmany``
@@ -268,6 +299,7 @@ class SqlDriver:
         ``None`` (the default) preserves the historical full-fetch
         behaviour for callers that rely on it.
         """
+        used_pool: Any = None
         try:
             if self.conn is None:
                 self.connect()
@@ -275,7 +307,7 @@ class SqlDriver:
                     raise ValueError("Connection not established")
 
             if self.is_pool:  # pragma: no cover - real pool checkout; integration-tested
-                pool = await self.conn.pool_connect()
+                pool = used_pool = await self.conn.pool_connect()
                 async with pool.connection() as connection:
                     return await self._execute_with_connection(
                         connection, query, params, force_readonly=force_readonly, row_limit=row_limit
@@ -286,7 +318,10 @@ class SqlDriver:
         except Exception as e:
             # A connection-level failure invalidates the pool / drops the conn.
             if self.conn and self.is_pool:
-                if _is_connection_level_error(e):
+                # Only invalidate the pool that actually failed: if it has been
+                # replaced meanwhile, the healthy replacement must be left alone.
+                still_current = used_pool is None or self.conn.pool is used_pool
+                if still_current and _is_connection_level_error(e):
                     self.conn._is_valid = False
                     self.conn._last_error = str(e)
             elif self.conn and not self.is_pool:

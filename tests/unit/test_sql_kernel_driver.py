@@ -343,20 +343,35 @@ async def test_connection_level_errors_still_invalidate_the_pool(mock_db_pool, e
 
 
 class _FakeCursor:
-    async def execute(self, *_args, **_kwargs):
+    description = None  # no result set: execute_query returns None
+
+    def __init__(self, execute_error: BaseException | None) -> None:
+        self._execute_error = execute_error
+
+    async def execute(self, query, *_args, **_kwargs):
+        if self._execute_error is not None and str(query).upper().startswith("SELECT 1 /*BOOM*/"):
+            raise self._execute_error
         return None
+
+    def nextset(self):
+        return False
 
 
 class _FakeConn:
+    def __init__(self, execute_error: BaseException | None) -> None:
+        self._execute_error = execute_error
+
     @asynccontextmanager
-    async def cursor(self):
-        yield _FakeCursor()
+    async def cursor(self, **_kwargs):
+        yield _FakeCursor(self._execute_error)
 
 
 class _FakePool:
     """Stands in for AsyncConnectionPool: refuses connections once closed."""
 
     instances: ClassVar[list["_FakePool"]] = []
+    open_error: ClassVar[BaseException | None] = None
+    execute_error: ClassVar[BaseException | None] = None
     check_connection = staticmethod(lambda _conn: None)
 
     def __init__(self, **_kwargs):
@@ -365,6 +380,8 @@ class _FakePool:
 
     async def open(self):
         await asyncio.sleep(0.01)  # let other callers interleave
+        if type(self).open_error is not None:
+            raise type(self).open_error
 
     async def close(self):
         self.closed = True
@@ -373,18 +390,108 @@ class _FakePool:
     async def connection(self):
         if self.closed:
             raise PoolClosed("the pool is closed")
-        yield _FakeConn()
+        yield _FakeConn(type(self).execute_error)
+
+
+@pytest.fixture
+def fake_pool_class():
+    _FakePool.instances = []
+    _FakePool.open_error = None
+    _FakePool.execute_error = None
+    with patch("mcpg.sql.driver.AsyncConnectionPool", _FakePool):
+        yield _FakePool
+    _FakePool.open_error = None
+    _FakePool.execute_error = None
 
 
 @pytest.mark.asyncio
-async def test_concurrent_pool_connect_builds_one_pool_and_closes_none():
-    _FakePool.instances = []
+async def test_concurrent_pool_connect_builds_one_pool_and_closes_none(fake_pool_class):
     pool = DbConnPool("postgresql://u:p@localhost/db")
 
-    with patch("mcpg.sql.driver.AsyncConnectionPool", _FakePool):
-        results = await asyncio.gather(*(pool.pool_connect() for _ in range(5)), return_exceptions=True)
+    results = await asyncio.gather(*(pool.pool_connect() for _ in range(5)), return_exceptions=True)
 
     assert [r for r in results if isinstance(r, BaseException)] == []
     assert len(_FakePool.instances) == 1
     assert _FakePool.instances[0].closed is False
     assert all(r is _FakePool.instances[0] for r in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "stays_valid"),
+    [
+        (pg_errors.UndefinedColumn('column "source" does not exist'), True),
+        (pg_errors.QueryCanceled("canceling statement due to statement timeout"), True),
+        (psycopg.OperationalError("consuming input failed: server closed the connection unexpectedly"), False),
+    ],
+    ids=["undefined_column", "query_canceled", "server_closed"],
+)
+async def test_errors_raised_while_executing_follow_the_same_rule(fake_pool_class, error, stays_valid):
+    fake_pool_class.execute_error = error
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+    driver = SqlDriver(conn=pool)
+
+    with pytest.raises(type(error)):
+        await driver.execute_query("SELECT 1 /*BOOM*/")
+
+    assert pool.is_valid is stays_valid
+
+
+@pytest.mark.asyncio
+async def test_a_failure_on_a_replaced_pool_does_not_invalidate_its_replacement(fake_pool_class):
+    fake_pool_class.execute_error = psycopg.OperationalError("server closed the connection unexpectedly")
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+    old = await pool.pool_connect()
+    driver = SqlDriver(conn=pool)
+
+    async def replace_pool_then_fail(*_args, **_kwargs):
+        # While the query runs on the old pool, another call rebuilds the pool.
+        pool._is_valid = False
+        await pool.pool_connect()
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    with (
+        patch.object(driver, "_execute_with_connection", side_effect=replace_pool_then_fail),
+        pytest.raises(psycopg.OperationalError),
+    ):
+        await driver.execute_query("SELECT 1")
+
+    assert pool.pool is not old
+    assert pool.is_valid is True
+
+
+@pytest.mark.asyncio
+async def test_waiters_share_one_failed_open_instead_of_each_retrying(fake_pool_class):
+    fake_pool_class.open_error = OSError("connection refused")
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+
+    results = await asyncio.gather(*(pool.pool_connect() for _ in range(5)), return_exceptions=True)
+
+    assert all(isinstance(r, ValueError) and "Connection attempt failed" in str(r) for r in results)
+    assert len(fake_pool_class.instances) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_later_call_retries_after_a_failed_open(fake_pool_class):
+    fake_pool_class.open_error = OSError("connection refused")
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+    with pytest.raises(ValueError, match="Connection attempt failed"):
+        await pool.pool_connect()
+
+    fake_pool_class.open_error = None  # the database came back
+    assert await pool.pool_connect() is fake_pool_class.instances[-1]
+    assert pool.is_valid is True
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_an_in_flight_open(fake_pool_class):
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+
+    opening = asyncio.create_task(pool.pool_connect())
+    await asyncio.sleep(0)  # let the open start and take the lock
+    await pool.close()
+    opened = await opening
+
+    assert opened is fake_pool_class.instances[0]
+    assert fake_pool_class.instances[0].closed is True
+    assert pool.pool is None
