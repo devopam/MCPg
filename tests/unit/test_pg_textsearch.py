@@ -21,6 +21,7 @@ from mcpg.pg_textsearch import (
     get_textsearch_index_metadata,
     get_textsearch_index_stats,
     get_textsearch_status,
+    hybrid_textsearch_vector_search,
     list_textsearch_indexes,
     maintain_textsearch_index,
     require_untenanted,
@@ -1071,3 +1072,102 @@ async def test_audit_skips_a_failing_probe_instead_of_failing_the_scan() -> None
     result = await audit_textsearch_indexes(driver)  # type: ignore[arg-type]
 
     assert result.status == "GOOD"
+
+
+_HYBRID = {
+    "schema": "public",
+    "table": "docs",
+    "column": "body",
+    "index": "docs_bm25",
+    "key_field": "id",
+    "vector_column": "emb",
+    "query_text": "jaundice",
+    "query_vector": [0.5, 1.0],
+}
+
+
+def _hybrid_driver(*, pgvector: bool = True) -> _Driver:
+    handlers: list[tuple[str, Any]] = [
+        ("e.extname = 'vector'", [{"schema": "public"}] if pgvector else []),
+        _META,
+        (
+            "FROM bm25_scored",
+            [
+                {"id": 7, "score": 0.0328, "bm25_rank": 1, "vector_rank": 2},
+                {"id": 9, "score": 0.016, "bm25_rank": None, "vector_rank": 1},
+            ],
+        ),
+    ]
+    return _Driver(handlers=handlers)
+
+
+async def test_hybrid_fuses_both_legs_and_reports_per_leg_ranks() -> None:
+    hits = await hybrid_textsearch_vector_search(_hybrid_driver(), **_HYBRID)  # type: ignore[arg-type]
+
+    assert [(h.id, h.bm25_rank, h.vector_rank) for h in hits] == [(7, 1, 2), (9, None, 1)]
+    assert hits[0].score == pytest.approx(0.0328)
+
+
+async def test_hybrid_sql_is_schema_qualified_and_every_value_is_bound() -> None:
+    driver = _hybrid_driver()
+
+    await hybrid_textsearch_vector_search(driver, **_HYBRID, k=30, bm25_weight=2, final_limit=5)  # type: ignore[arg-type]
+
+    sql, params, readonly = driver.call_containing("FROM bm25_scored")
+    assert 'OPERATOR("public".<@>) "public".to_bm25query(%s, %s)' in sql
+    assert 'OPERATOR("public".<=>) %s::"public".vector' in sql
+    assert "WHERE d < 0" in sql and "IS NOT NULL" in sql and "(30 + rank)" in sql
+    assert "jaundice" not in sql and "[0.5,1.0]" not in sql
+    assert params == [
+        "jaundice",
+        '"public"."docs_bm25"',
+        "jaundice",
+        '"public"."docs_bm25"',
+        20,
+        "[0.5,1.0]",
+        "[0.5,1.0]",
+        20,
+        2.0,
+        1.0,
+        5,
+    ]
+    assert readonly is True
+
+
+async def test_hybrid_needs_pgvector() -> None:
+    with pytest.raises(TextSearchError, match="pgvector is not installed"):
+        await hybrid_textsearch_vector_search(_hybrid_driver(pgvector=False), **_HYBRID)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"distance_op": "<->; DROP TABLE x"}, "distance_op"),
+        ({"query_text": "  "}, "query_text"),
+        ({"query_vector": []}, "query_vector"),
+        ({"query_vector": [float("nan")]}, "finite"),
+        ({"query_vector": [True]}, "finite"),
+        ({"k": 0}, "k must"),
+        ({"bm25_weight": -1}, "bm25_weight"),
+        ({"vector_weight": float("inf")}, "vector_weight"),
+        ({"per_leg_limit": 0}, "limit"),
+        ({"key_field": ""}, "key_field"),
+    ],
+)
+async def test_hybrid_rejects_bad_arguments_before_touching_the_database(
+    override: dict[str, Any], message: str
+) -> None:
+    driver = _hybrid_driver()
+
+    with pytest.raises(TextSearchError, match=message):
+        await hybrid_textsearch_vector_search(driver, **{**_HYBRID, **override})  # type: ignore[arg-type]
+
+    assert driver.calls == []
+
+
+async def test_hybrid_wraps_database_failures() -> None:
+    driver = _hybrid_driver()
+    driver.handlers.insert(0, ("FROM bm25_scored", RuntimeError("boom")))
+
+    with pytest.raises(TextSearchError, match="hybrid search failed: boom"):
+        await hybrid_textsearch_vector_search(driver, **_HYBRID)  # type: ignore[arg-type]

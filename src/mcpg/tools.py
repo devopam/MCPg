@@ -4314,6 +4314,63 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
             limit=limit,
         )
 
+    @server.tool(
+        name="hybrid_textsearch_vector_search",
+        description=_with_example(
+            "Fuse a pg_textsearch BM25 ranking and a pgvector ranking with "
+            "Reciprocal Rank Fusion. The BM25 leg ranks ``column`` with "
+            "<@> and to_bm25query (matching rows only); the vector leg orders "
+            "``vector_column`` (a pgvector vector) by ``distance_op`` "
+            "('<=>' cosine, '<->' L2, '<#>' negative inner product, '<+>' L1) "
+            "and skips NULL vectors. Each leg keeps its best ``per_leg_limit`` "
+            "rows; a row scores sum(weight / (k + rank)) over the legs it "
+            "appears in. ``key_field`` identifies rows across legs and should be "
+            "unique. Defaults: k=60, equal weights, per_leg_limit=20. Needs "
+            "pg_textsearch and pgvector; ``table`` and ``column`` must be the "
+            "ones the BM25 index covers. Read-only; every value is a bound "
+            "parameter. Returns a list of {id, score, bm25_rank, vector_rank}; "
+            "a rank is null when the row appeared in only one leg.",
+            "hybrid_textsearch_vector_search(schema='public', table='docs', column='body', "
+            "index='docs_bm25', key_field='id', vector_column='emb', query_text='neonatal jaundice', "
+            "query_vector=[0.1, 0.2, 0.3], final_limit=10)",
+        ),
+    )
+    async def hybrid_textsearch_vector_search(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        index: str,
+        key_field: str,
+        vector_column: str,
+        query_text: str,
+        query_vector: list[float],
+        distance_op: str = "<=>",
+        k: int = pg_textsearch.RRF_DEFAULT_K,
+        bm25_weight: float = 1.0,
+        vector_weight: float = 1.0,
+        per_leg_limit: int = pg_textsearch.HYBRID_DEFAULT_PER_LEG_LIMIT,
+        final_limit: int = 10,
+        database: _DatabaseArg = None,
+    ) -> list[pg_textsearch.TextSearchHybridHit]:
+        return await pg_textsearch.hybrid_textsearch_vector_search(
+            _driver(ctx, database),
+            schema=schema,
+            table=table,
+            column=column,
+            index=index,
+            key_field=key_field,
+            vector_column=vector_column,
+            query_text=query_text,
+            query_vector=query_vector,
+            distance_op=distance_op,
+            k=k,
+            bm25_weight=bm25_weight,
+            vector_weight=vector_weight,
+            per_leg_limit=per_leg_limit,
+            final_limit=final_limit,
+        )
+
 
 def _register_pg_textsearch_writes(server: MCPServer[AppContext]) -> None:
     @server.tool(

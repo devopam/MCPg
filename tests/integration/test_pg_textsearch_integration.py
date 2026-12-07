@@ -35,6 +35,7 @@ from mcpg.pg_textsearch import (
     get_textsearch_index_metadata,
     get_textsearch_index_stats,
     get_textsearch_status,
+    hybrid_textsearch_vector_search,
     list_textsearch_indexes,
     maintain_textsearch_index,
     textsearch_run,
@@ -281,3 +282,36 @@ async def test_a_failed_create_reports_the_extensions_error(connected_database: 
             text_config="english",
             concurrently=False,
         )
+
+
+async def test_hybrid_search_fuses_the_bm25_and_vector_legs(connected_database: Database, docs_schema: str) -> None:
+    """Row 2 is a text match and the nearest vector, so it must win; a row only the vector leg finds ranks lower."""
+    if not await _exists(connected_database, "SELECT 1 FROM pg_extension WHERE extname = 'vector'"):
+        pytest.skip("pgvector is not installed here")
+    schema = docs_schema
+    await connected_database.run_unmanaged(f"ALTER TABLE {schema}.docs ADD COLUMN emb vector(2)")
+    for doc_id, vec in ((1, "[1,0]"), (2, "[0,1]"), (3, "[0.5,0.5]"), (4, "[1,1]")):
+        await connected_database.run_unmanaged(f"UPDATE {schema}.docs SET emb = '{vec}' WHERE id = {doc_id}")
+    await create_textsearch_index(
+        connected_database, schema=schema, table="docs", column="body", index="docs_bm25", text_config="english"
+    )
+
+    hits = await hybrid_textsearch_vector_search(
+        connected_database.driver(),
+        schema=schema,
+        table="docs",
+        column="body",
+        index="docs_bm25",
+        key_field="id",
+        vector_column="emb",
+        query_text="jaundice",
+        query_vector=[0.0, 1.0],
+        final_limit=10,
+    )
+
+    by_id = {h.id: h for h in hits}
+    assert hits[0].id == 2 and hits[0].vector_rank == 1 and hits[0].bm25_rank in (1, 2)
+    assert by_id[1].bm25_rank in (1, 2)  # the other 'jaundice' document
+    assert by_id[3].bm25_rank is None and by_id[3].vector_rank is not None  # vector leg only
+    assert 5 not in by_id  # no vector and no text match: in neither leg
+    assert [h.score for h in hits] == sorted((h.score for h in hits), reverse=True)

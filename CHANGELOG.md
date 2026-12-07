@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`hybrid_textsearch_vector_search`** (GH #382): Reciprocal Rank Fusion of a pg_textsearch BM25 leg and a pgvector leg,
+  with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector. Tool surface: 293 (295 with the
+  dynamic flag), default read-only 202.
+- **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #382, #381): preload state, INVALID indexes and
+  indexes needing compaction (pg_textsearch); INVALID indexes (pg_turbovec). Each is omitted when the extension is absent.
+
 ### Changed
 
 - `get_textsearch_index_stats` and `get_turbovec_index_health` are now refused when `MCPG_DEFAULT_ROLE` /

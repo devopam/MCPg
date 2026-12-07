@@ -916,6 +916,158 @@ async def create_textsearch_index(
 
 
 # ---------------------------------------------------------------------------
+# Hybrid BM25 + vector search (Reciprocal Rank Fusion)
+# ---------------------------------------------------------------------------
+
+_HYBRID_DISTANCE_OPS = frozenset({"<=>", "<->", "<#>", "<+>"})
+RRF_DEFAULT_K = 60
+HYBRID_DEFAULT_PER_LEG_LIMIT = 20
+
+
+@dataclass(frozen=True)
+class TextSearchHybridHit:
+    """One fused row: the ``key_field`` value, its RRF score, and its rank in each leg (``None`` if absent)."""
+
+    id: Any
+    score: float
+    bm25_rank: int | None = None
+    vector_rank: int | None = None
+
+
+def _validate_hybrid_numbers(k: int, bm25_weight: float, vector_weight: float) -> None:
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise TextSearchError(f"k must be a positive integer; got {k!r}")
+    for name, value in (("bm25_weight", bm25_weight), ("vector_weight", vector_weight)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise TextSearchError(f"{name} must be a non-negative finite number; got {value!r}")
+
+
+def _vector_literal(vector: list[float]) -> str:
+    if not isinstance(vector, list) or not vector:
+        raise TextSearchError("query_vector must be a non-empty list of numbers")
+    values: list[float] = []
+    for item in vector:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise TextSearchError("query_vector must contain only finite numbers")
+        values.append(float(item))
+    return "[" + ",".join(repr(v) for v in values) + "]"
+
+
+async def hybrid_textsearch_vector_search(
+    driver: SqlDriver,
+    *,
+    schema: str,
+    table: str,
+    column: str,
+    index: str,
+    key_field: str,
+    vector_column: str,
+    query_text: str,
+    query_vector: list[float],
+    distance_op: str = "<=>",
+    k: int = RRF_DEFAULT_K,
+    bm25_weight: float = 1.0,
+    vector_weight: float = 1.0,
+    per_leg_limit: int = HYBRID_DEFAULT_PER_LEG_LIMIT,
+    final_limit: int = _DEFAULT_LIMIT,
+) -> list[TextSearchHybridHit]:
+    """Fuse a pg_textsearch BM25 ranking and a pgvector ranking with Reciprocal Rank Fusion.
+
+    The BM25 leg ranks ``column`` with ``<@>`` and ``to_bm25query`` exactly as
+    :func:`textsearch_run` does, keeping only matching rows (negative distance).
+    The vector leg orders ``vector_column`` (a pgvector ``vector``) by
+    ``distance_op`` and skips NULL vectors. Each leg keeps its best
+    ``per_leg_limit`` rows; a row's score is ``sum(weight / (k + rank))`` over
+    the legs it appears in. ``key_field`` identifies rows across the legs and
+    should be unique. The extension and pgvector are called schema-qualified,
+    every value is a bound parameter, every identifier is validated and quoted,
+    and the transaction is read-only.
+
+    Raises:
+        TextSearchError: either extension is missing, no such index, the index
+            does not cover the table and column, or an argument is invalid.
+    """
+    for value, kind in ((schema, "schema"), (table, "table"), (column, "column"), (key_field, "key_field")):
+        _validate_identifier(value, kind)
+    _validate_identifier(vector_column, "vector_column")
+    _validate_identifier(index, "index")
+    if distance_op not in _HYBRID_DISTANCE_OPS:
+        raise TextSearchError(f"distance_op must be one of {sorted(_HYBRID_DISTANCE_OPS)}; got {distance_op!r}")
+    if not isinstance(query_text, str) or not query_text.strip():
+        raise TextSearchError("query_text must be a non-empty string")
+    _validate_hybrid_numbers(k, bm25_weight, vector_weight)
+    _validate_limit(per_leg_limit)
+    _validate_limit(final_limit)
+    vector_text = _vector_literal(query_vector)
+
+    ext = _sql_ident(await _require_extension_schema(driver))
+    vector_rows = await driver.execute_query(
+        "SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON e.extnamespace = n.oid "
+        "WHERE e.extname = 'vector'",
+        force_readonly=True,
+    )
+    if not vector_rows:
+        raise TextSearchError(
+            "pgvector is not installed in this database: hybrid_textsearch_vector_search needs both "
+            "pg_textsearch and pgvector"
+        )
+    vec = _sql_ident(str(vector_rows[0].cells["schema"]))
+
+    info = await get_textsearch_index_metadata(driver, schema, index)
+    _check_index_matches(info, table=table, column=column)
+
+    alias = _TABLE_ALIAS
+    qualified_table = f"{_sql_ident(schema)}.{_sql_ident(table)}"
+    key = f"{alias}.{_sql_ident(key_field)}"
+    text_col = f"{alias}.{_sql_ident(column)}"
+    vec_col = f"{alias}.{_sql_ident(vector_column)}"
+    index_ref = _index_ref(schema, index)
+    bm25_rank = f"{text_col} OPERATOR({ext}.<@>) {ext}.to_bm25query(%s, %s)"
+    vector_rank = f"{vec_col} OPERATOR({vec}.{distance_op}) %s::{vec}.vector"
+    sql = (
+        f"WITH bm25_scored AS (SELECT {key} AS id, {bm25_rank} AS d FROM {qualified_table} AS {alias} "
+        f"ORDER BY {bm25_rank} LIMIT %s), "
+        f"bm25_leg AS (SELECT id, ROW_NUMBER() OVER (ORDER BY d) AS rank FROM bm25_scored WHERE d < 0), "
+        f"vector_leg AS (SELECT {key} AS id, ROW_NUMBER() OVER (ORDER BY {vector_rank}) AS rank "
+        f"FROM {qualified_table} AS {alias} WHERE {vec_col} IS NOT NULL ORDER BY {vector_rank} LIMIT %s), "
+        f"fused AS ("
+        f"SELECT id, %s::float8 / ({int(k)} + rank) AS score, rank AS bm25_rank, "
+        f"NULL::int AS vector_rank FROM bm25_leg "
+        f"UNION ALL "
+        f"SELECT id, %s::float8 / ({int(k)} + rank) AS score, NULL::int AS bm25_rank, rank AS vector_rank "
+        f"FROM vector_leg) "
+        f"SELECT id, SUM(score) AS score, MAX(bm25_rank) AS bm25_rank, MAX(vector_rank) AS vector_rank "
+        f"FROM fused GROUP BY id ORDER BY score DESC, id LIMIT %s"
+    )
+    params: list[Any] = [
+        query_text,
+        index_ref,
+        query_text,
+        index_ref,
+        per_leg_limit,
+        vector_text,
+        vector_text,
+        per_leg_limit,
+        float(bm25_weight),
+        float(vector_weight),
+        final_limit,
+    ]
+    try:
+        rows = await driver.execute_query(sql, params=params, force_readonly=True)
+    except Exception as exc:
+        raise TextSearchError(f"hybrid search failed: {exc}") from exc
+    return [
+        TextSearchHybridHit(
+            id=row.cells["id"],
+            score=float(row.cells["score"]),
+            bm25_rank=_maybe_int(row.cells.get("bm25_rank")),
+            vector_rank=_maybe_int(row.cells.get("vector_rank")),
+        )
+        for row in rows or []
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Scorecard adapter (audit_database)
 # ---------------------------------------------------------------------------
 
@@ -1028,6 +1180,7 @@ __all__ = [
     "MaintainTextSearchIndexResult",
     "TextSearchError",
     "TextSearchHit",
+    "TextSearchHybridHit",
     "TextSearchIndexInfo",
     "TextSearchIndexStats",
     "TextSearchResult",
@@ -1037,6 +1190,7 @@ __all__ = [
     "get_textsearch_index_metadata",
     "get_textsearch_index_stats",
     "get_textsearch_status",
+    "hybrid_textsearch_vector_search",
     "list_textsearch_indexes",
     "maintain_textsearch_index",
     "require_untenanted",

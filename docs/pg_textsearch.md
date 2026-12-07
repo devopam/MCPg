@@ -297,6 +297,7 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
 | `get_textsearch_index_metadata` | read | One index (`schema.index`) |
 | `get_textsearch_index_stats` | read | Doc count, average length, `k1`/`b`, size, level counts, `needs_compaction`, raw summary |
 | `textsearch_run` | read | Rank by BM25, optional tsquery filter; the index must cover the given `table` and `column`; returns the effective tsquery, the config used, and `warnings` |
+| `hybrid_textsearch_vector_search` | read | BM25 leg (`<@>` + `to_bm25query`, matching rows only) fused with a pgvector leg by Reciprocal Rank Fusion; returns `{id, score, bm25_rank, vector_rank}`; needs pgvector; defaults `k=60`, equal weights, `per_leg_limit=20` |
 | `maintain_textsearch_index` | write | `compact` / `merge` / `spill` on a verified bm25 index; primary only (no `database` argument); probes and level counts run on the primary, and the before/after counts are best-effort |
 | `create_textsearch_index` | DDL (`unrestricted` + `MCPG_ALLOW_DDL`) | `CREATE INDEX [CONCURRENTLY] ... USING bm25` over one column; **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set** (it runs as the connection login); a failed concurrent build can leave an `INVALID` index and the error says how to drop it |
 
@@ -307,10 +308,12 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
 * **Expression and partial indexes** are not built by `create_textsearch_index`
   (they work in PostgreSQL, see above): accepting raw SQL fragments in a DDL helper
   would widen the injection surface. Use `run_ddl`.
-* **`hybrid_bm25_vector_search`** still targets `pg_search` only; a pg_textsearch leg
-  is tracked in issue #382.
-* **`audit_database` / `describe_self`** do not yet surface pg_textsearch's preload
-  state; `get_textsearch_status` does.
+* **`hybrid_bm25_vector_search`** still targets `pg_search` only; the pg_textsearch
+  equivalent is the separate tool `hybrid_textsearch_vector_search` (the two backends
+  use different operators and cannot share one SQL template).
+* **`describe_self`** does not surface pg_textsearch's preload state;
+  `get_textsearch_status` does. `audit_database` has a "pg_textsearch BM25 Indexes"
+  category (preload, INVALID indexes, indexes needing compaction).
 
 ## Not verified
 
@@ -320,6 +323,6 @@ All visible after `CREATE EXTENSION`; defaults observed on 1.6.0.
   effect of `pg_textsearch.*` tuning settings on performance.
 * The exact effect of `pg_textsearch.allow_rls = off` (the setting exists; the
   query result did not change in the one test run).
-* Hybrid BM25 + vector retrieval: `hybrid_bm25_vector_search` still targets
-  `pg_search` only.
+* Hybrid retrieval quality: `hybrid_textsearch_vector_search` was checked for correct
+  fusion on a five-row table, not for relevance on a real corpus.
 * Windows builds of the extension.
