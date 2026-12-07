@@ -17,14 +17,16 @@ separates concerns.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
 from typing import Any, LiteralString
 from urllib.parse import urlparse, urlunparse
 
+import psycopg
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +97,26 @@ def obfuscate_password(text: str | None) -> str | None:
     return text
 
 
+def _is_connection_level_error(exc: BaseException) -> bool:
+    """Whether ``exc`` means the pool itself is broken (so it should be rebuilt).
+
+    An ordinary SQL error (undefined column, syntax error, statement timeout,
+    a query refused by the validator) says nothing about the pool and must not
+    cause it to be torn down and rebuilt: that races with other in-flight
+    calls (GH #377). A ``PoolTimeout`` means the pool is busy, not broken.
+    Client-side libpq failures ("server closed the connection unexpectedly")
+    carry no SQLSTATE; server-reported connection exceptions are class ``08``.
+    """
+    if isinstance(exc, PoolTimeout):
+        return False
+    if isinstance(exc, PoolClosed):
+        return True
+    if isinstance(exc, psycopg.OperationalError | psycopg.InterfaceError):
+        sqlstate = getattr(exc, "sqlstate", None)
+        return sqlstate is None or sqlstate.startswith("08")
+    return False
+
+
 class DbConnPool:
     """A lazily-opened ``psycopg`` async connection pool.
 
@@ -117,12 +139,22 @@ class DbConnPool:
         self.pool: AsyncConnectionPool | None = None
         self._is_valid = False
         self._last_error: str | None = None
+        # Serialises (re)building the pool: without it, overlapping callers each
+        # see ``_is_valid`` False and close the pool another caller is opening.
+        self._connect_lock = asyncio.Lock()
 
     async def pool_connect(self, connection_url: str | None = None) -> AsyncConnectionPool:
         """Open (once) and return the pool, testing it with ``SELECT 1``."""
         if self.pool and self._is_valid:
             return self.pool
 
+        async with self._connect_lock:
+            # Another caller may have rebuilt the pool while we waited.
+            if self.pool and self._is_valid:
+                return self.pool
+            return await self._open_pool(connection_url)
+
+    async def _open_pool(self, connection_url: str | None) -> AsyncConnectionPool:
         url = connection_url or self.connection_url
         self.connection_url = url
         if not url:
@@ -254,8 +286,9 @@ class SqlDriver:
         except Exception as e:
             # A connection-level failure invalidates the pool / drops the conn.
             if self.conn and self.is_pool:
-                self.conn._is_valid = False
-                self.conn._last_error = str(e)
+                if _is_connection_level_error(e):
+                    self.conn._is_valid = False
+                    self.conn._last_error = str(e)
             elif self.conn and not self.is_pool:
                 self.conn = None
             raise

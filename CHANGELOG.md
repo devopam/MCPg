@@ -21,6 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A SQL error no longer breaks later calls with `the pool 'pool-N' is closed`** (GH #377). Any exception, even an
+  undefined column, marked the whole pool invalid, so the next call closed and rebuilt it; overlapping calls closed each
+  other's half-built pools. Now only connection-level failures (client-side libpq errors, SQLSTATE class 08,
+  `PoolClosed`) invalidate the pool, and rebuilding it is serialised by a lock.
 - **CI uses a matching PostgreSQL client.** The PG 14–16 and WarehousePG integration jobs now put the matching
   client first on `PATH` (the WarehousePG lane uses the PG 16 client), so dumps no longer contain `SET transaction_timeout`.
   `filelock` is now 4.3.3 and `opentelemetry` 1.46.1 in `uv.lock` (CVE fixes).
