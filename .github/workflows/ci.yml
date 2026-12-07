@@ -123,8 +123,11 @@ jobs:
           PG_CLIENT_VERSION: ${{ matrix.postgres == 'warehousepg-latest' && '16' || matrix.postgres }}
         run: |
           sudo apt-get install -y wget gnupg lsb-release ca-certificates
-          wget --quiet -O- https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-            | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
+          # Fetch the key to a file first, with a timeout and retries: a hung download once piped nothing
+          # into gpg ("no valid OpenPGP data found") and failed the job after three minutes.
+          wget --quiet --tries=3 --timeout=30 --waitretry=5 -O /tmp/pgdg.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg < /tmp/pgdg.asc
           echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
