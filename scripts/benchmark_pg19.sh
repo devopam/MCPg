@@ -63,9 +63,9 @@ trap cleanup_on_exit EXIT
 
 down  # idempotent
 
-echo ">>> Building ${IMAGE} from .github/ci-postgres-pg19.Dockerfile"
+echo ">>> Building ${IMAGE} from .github/ci-postgres.Dockerfile (PG_MAJOR=19)"
 docker build \
-  -f .github/ci-postgres-pg19.Dockerfile \
+  -f .github/ci-postgres.Dockerfile   --build-arg PG_MAJOR=19 \
   -t "${IMAGE}" .
 
 echo ">>> Starting ${CONTAINER} on port ${PORT}"
