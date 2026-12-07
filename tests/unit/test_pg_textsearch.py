@@ -1015,3 +1015,15 @@ async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkey
 
     assert result.is_error and "CREATE INDEX failed" in str(result.content)
     clear.assert_awaited_once()
+
+
+async def test_whole_index_stats_are_refused_under_tenant_roles() -> None:
+    db_url = "postgresql://u:p@localhost/db"
+    tenant = load_settings({"MCPG_DATABASE_URL": db_url, "MCPG_ALLOWED_ROLES": "tenant_a"})
+    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool("get_textsearch_index_stats", {"schema": "public", "index": "i"})
+
+    assert result.is_error
+    assert "get_textsearch_index_stats is disabled" in str(result.content)
+    assert "row-level security" in str(result.content)

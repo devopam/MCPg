@@ -217,7 +217,8 @@ same results. Scores shift slightly as the corpus changes (`-13.96` became
 The index covers all rows regardless of the querying role: on a 2,000-row table with
 a policy hiding half, the index reported `total_docs: 2000` while the role saw 1,000
 rows. **BM25 statistics (and so scores) include rows the role cannot see.** Hidden
-rows are never returned. The `pg_textsearch.allow_rls` setting defaults to `on`
+rows are never returned. Because of this, `get_textsearch_index_stats` is refused when
+`MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set. The `pg_textsearch.allow_rls` setting defaults to `on`
 ("Allow BM25 indexes on row-level security tables"); toggling it did not change the
 query result in this test.
 

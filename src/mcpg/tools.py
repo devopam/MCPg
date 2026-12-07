@@ -4251,6 +4251,13 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
     async def get_textsearch_index_stats(
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_textsearch.TextSearchIndexStats:
+        settings = ctx.request_context.lifespan_context.settings
+        pg_textsearch.require_untenanted(
+            settings.default_role,
+            settings.allowed_roles,
+            "get_textsearch_index_stats",
+            "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+        )
         return await pg_textsearch.get_textsearch_index_stats(_driver(ctx, database), schema, index)
 
     @server.tool(
@@ -4461,6 +4468,13 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
     async def get_turbovec_index_health(
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_turbovec.TurboVecIndexHealth:
+        settings = ctx.request_context.lifespan_context.settings
+        pg_turbovec.require_untenanted(
+            settings.default_role,
+            settings.allowed_roles,
+            "get_turbovec_index_health",
+            "it reports whole-index figures that include rows tenant roles cannot see under row-level security",
+        )
         return await pg_turbovec.get_turbovec_index_health(_driver(ctx, database), schema, index)
 
     @server.tool(

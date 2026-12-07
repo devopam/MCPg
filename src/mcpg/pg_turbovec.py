@@ -139,7 +139,12 @@ class TurboVecError(MCPgError):
     """Raised when a pg_turbovec operation cannot complete."""
 
 
-def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...]) -> None:
+def require_untenanted(
+    default_role: str | None,
+    allowed_roles: tuple[str, ...],
+    tool: str = "create_turbovec_index",
+    reason: str = "it runs as the connection login and would bypass per-role privilege separation",
+) -> None:
     """Refuse DDL when tenant roles are configured.
 
     :func:`create_turbovec_index` runs on an autocommit pool connection as the
@@ -147,10 +152,7 @@ def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...])
     ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
     """
     if default_role is not None or allowed_roles:
-        raise TurboVecError(
-            "create_turbovec_index is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: "
-            "it runs as the connection login and would bypass per-role privilege separation"
-        )
+        raise TurboVecError(f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: {reason}")
 
 
 # ---------------------------------------------------------------------------

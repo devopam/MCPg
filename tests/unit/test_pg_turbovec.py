@@ -1191,3 +1191,14 @@ async def test_the_create_tool_clears_the_cache_even_when_the_build_fails(monkey
 
     assert result.is_error and "CREATE INDEX failed" in str(result.content)
     clear.assert_awaited_once()
+
+
+async def test_whole_index_health_is_refused_under_tenant_roles() -> None:
+    tenant = load_settings({"MCPG_DATABASE_URL": _DB, "MCPG_DEFAULT_ROLE": "tenant_a"})
+    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    async with create_connected_server_and_client_session(server) as client:
+        result = await client.call_tool("get_turbovec_index_health", {"schema": "public", "index": "i"})
+
+    assert result.is_error
+    assert "get_turbovec_index_health is disabled" in str(result.content)
+    assert "row-level security" in str(result.content)

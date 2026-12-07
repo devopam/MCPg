@@ -243,3 +243,9 @@ when no tuning is applied; with tuning it is written into the statement as valid
   embedding models or at scales above 100k rows.
 * The upper bound of `assign_dups`.
 * `hybrid_bm25_vector_search` and `vector_search` do not yet accept a turbovec index.
+
+## Tenant roles
+
+`get_turbovec_index_health` reports whole-index figures from the extension, which include vectors that a tenant role
+cannot see under row-level security. It is therefore refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set,
+like `create_turbovec_index`.

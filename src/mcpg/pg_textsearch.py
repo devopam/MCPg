@@ -102,7 +102,12 @@ class TextSearchError(MCPgError):
     """Raised when a pg_textsearch operation cannot complete."""
 
 
-def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...]) -> None:
+def require_untenanted(
+    default_role: str | None,
+    allowed_roles: tuple[str, ...],
+    tool: str = "create_textsearch_index",
+    reason: str = "it runs as the connection login and would bypass per-role privilege separation",
+) -> None:
     """Refuse DDL when tenant roles are configured.
 
     :func:`create_textsearch_index` runs on an autocommit pool connection as
@@ -110,10 +115,7 @@ def require_untenanted(default_role: str | None, allowed_roles: tuple[str, ...])
     that ``MCPG_DEFAULT_ROLE`` / ``MCPG_ALLOWED_ROLES`` enforce.
     """
     if default_role is not None or allowed_roles:
-        raise TextSearchError(
-            "create_textsearch_index is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: "
-            "it runs as the connection login and would bypass per-role privilege separation"
-        )
+        raise TextSearchError(f"{tool} is disabled when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set: {reason}")
 
 
 # ---------------------------------------------------------------------------
