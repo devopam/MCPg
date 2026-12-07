@@ -52,7 +52,7 @@ classifiers = [
 dependencies = [
     "mcp[cli]>=2.2.0",
     "psycopg[binary]>=3.3.2",
-    "psycopg-pool>=3.3.0",
+    "psycopg-pool>=3.3.2",
     "pglast==8.5",
     "typing-extensions>=4.12",
     # httpx ships transitively via mcp; declare it explicitly so the

@@ -71,6 +71,21 @@ async def test_pool_connect_wraps_construction_failure() -> None:
     assert pool.last_error is not None
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_pool_connect_passes_check_callback_only_when_enabled(*, enabled: bool) -> None:
+    pool = DbConnPool("postgresql://u:p@localhost/db", check_connections=enabled)
+    with (
+        patch("mcpg.sql.driver.AsyncConnectionPool", side_effect=RuntimeError("stop")) as pool_cls,
+        pytest.raises(ValueError, match="Connection attempt failed"),
+    ):
+        await pool.pool_connect()
+    check = pool_cls.call_args.kwargs["check"]
+    if enabled:
+        assert check is pool_cls.check_connection
+    else:
+        assert check is None
+
+
 # --------------------------------------------------------------------------
 # SqlDriver — construction / connect / error handling
 # --------------------------------------------------------------------------
