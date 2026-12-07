@@ -4468,7 +4468,7 @@
       "name": "get_textsearch_index_metadata"
     },
     {
-      "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Statistics cover the whole index, including rows that row-level security hides from the caller. Read-only. Returns an object with `table_schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.\n\nExample: `get_textsearch_index_stats(schema='public', index='docs_bm25')`",
+      "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Statistics cover the whole index, including rows that row-level security hides from the caller, so the tool is refused on the primary database when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. Returns an object with `table_schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.\n\nExample: `get_textsearch_index_stats(schema='public', index='docs_bm25')`",
       "inputSchema": {
         "properties": {
           "database": {
@@ -4642,7 +4642,7 @@
       "name": "get_turboquant_last_scan_stats"
     },
     {
-      "description": "The extension's own degradation and integrity report for one turbovec index (index_degradation + turbovec_check): whether it is degraded and the estimated slowdown, the vector and slot counts, whether they match, tombstone density, and corruption flags. Deleting rows did not mark an index degraded in testing; REINDEX reclaims space and refreshes the counts. Read-only. Returns an object with `table_schema`, `index`, `degraded`, `lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, `recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, `duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.\n\nExample: `get_turbovec_index_health(schema='public', index='items_emb_ip')`",
+      "description": "The extension's own degradation and integrity report for one turbovec index (index_degradation + turbovec_check): whether it is degraded and the estimated slowdown, the vector and slot counts, whether they match, tombstone density, and corruption flags. Deleting rows did not mark an index degraded in testing; REINDEX reclaims space and refreshes the counts. The figures cover the whole index, including rows that row-level security hides, so the tool is refused on the primary database when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES / MCPG_OIDC_ROLE_CLAIM is set. Read-only. Returns an object with `table_schema`, `index`, `degraded`, `lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, `recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, `duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.\n\nExample: `get_turbovec_index_health(schema='public', index='items_emb_ip')`",
       "inputSchema": {
         "properties": {
           "database": {
