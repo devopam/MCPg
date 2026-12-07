@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **CI: PostgreSQL 19 is a regular lane on the GA image** (issue #120). `Tests (PG 19)` now builds from
+  `pgvector/pgvector:pg19` plus PostGIS, like PG 14-18, instead of building pgvector from `postgres:19beta1`; the
+  beta Dockerfile is removed and the lane is no longer `continue-on-error`. The PG 19 benchmark and smoke scripts
+  use the shared image.
+
 ### Added
 
 - **pg_textsearch (Tiger Data BM25) support** (GH #382). Seven tools: `get_textsearch_status`,
@@ -20,6 +27,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   hidden by row-level security. pg_textsearch and pg_search both register an access method named `bm25`, so the tools
   check for `pg_textsearch` explicitly. `pg_textsearch` is now an enableable extension. The module is
   `mcpg.pg_textsearch` (`mcpg.textsearch` already holds the built-in search tools).
+
+- **`MCPG_ALLOWED_FUNCTIONS`: operator-granted functions for `run_select`** (GH #380). A comma-separated list of
+  `schema.name` / `schema.*` entries that the SQL-safety validator now accepts in addition to its built-in allowlist,
+  so a runbook query can call a trusted user-defined function. Entries must be schema-qualified (a user function
+  cannot shadow a built-in), system schemas (`pg_*`, `information_schema`) are refused at startup, and queries still
+  run in a read-only transaction. Grants match the parsed name parts (quoted case-sensitive or dotted names never
+  match), and `pg_*`, `lo_*`, `dblink*`, `set_config` and sequence functions can never be granted, even via `schema.*`. The refusal message now names the setting. Default: empty (deny).
 
 - **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`).
   The pool now runs `AsyncConnectionPool.check_connection` before handing a connection to a tool call.

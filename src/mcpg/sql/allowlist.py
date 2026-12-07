@@ -16,6 +16,8 @@ adversarial suite + the differential parity test.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from pglast.ast import (
     A_ArrayExpr,
@@ -108,6 +110,93 @@ ALLOWED_STMT_TYPES: set[type] = {
     # UnlistenStmt,  # UNLISTEN (notification system)
     # VariableSetStmt,  # SET (for session variables - will be validated)
 }
+
+
+# Function names an operator can never grant, in any schema (GH #380 review).
+# The threat model (docs/reviews/devendor-sql-kernel-security-review.md) keeps
+# file-read, large-object, network (dblink), backend-control and sleep
+# primitives off the allowlist; a ``schema.*`` grant must not reopen them when
+# an extension such as dblink happens to be installed in that schema.
+NEVER_GRANTABLE_PREFIXES: tuple[str, ...] = ("pg_", "lo_", "dblink")
+NEVER_GRANTABLE_NAMES: frozenset[str] = frozenset({"set_config", "nextval", "setval", "lastval"})
+# A plain, unquoted-style identifier: what a grant can name. Anything else
+# (mixed case, a dot inside one quoted name, odd characters) is a different
+# routine from the lower-cased grant and is refused.
+_PLAIN_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_$]*$")
+
+
+def is_grantable_name(name: str) -> bool:
+    """Whether a function called ``name`` may ever be granted to the operator policy."""
+    return name not in NEVER_GRANTABLE_NAMES and not name.startswith(NEVER_GRANTABLE_PREFIXES)
+
+
+@dataclass(frozen=True)
+class OperatorFunctionPolicy:
+    """Operator-granted functions on top of :data:`ALLOWED_FUNCTIONS` (GH #380).
+
+    Set once at startup from ``MCPG_ALLOWED_FUNCTIONS``. Only *schema-qualified*
+    calls match, so a user function can never shadow an unqualified built-in:
+    ``exact`` holds ``schema.name`` entries, ``schemas`` holds the ``schema``
+    part of ``schema.*`` entries.
+
+    Matching works on the **parsed name parts**, not a joined string, so
+    ``"S"."F"`` (case-sensitive names) and ``"s.f"`` (one name containing a dot)
+    are different routines from ``s.f`` and are refused. Config validation
+    already refuses system schemas and never-grantable names; :meth:`permits`
+    re-checks both so the policy is safe on its own, and a ``schema.*`` grant
+    still cannot reach :data:`NEVER_GRANTABLE_PREFIXES` / ``NEVER_GRANTABLE_NAMES``.
+
+    The policy is process-wide (see :func:`set_operator_functions`): one MCPg
+    process runs one configuration.
+    """
+
+    exact: frozenset[str] = frozenset()
+    schemas: frozenset[str] = frozenset()
+
+    @staticmethod
+    def grantable_parts(parts: Sequence[str]) -> bool:
+        """Whether ``parts`` is a ``schema.name`` that could ever be granted."""
+        if len(parts) != 2 or not all(_PLAIN_IDENTIFIER.match(p) for p in parts):
+            return False
+        schema, name = parts
+        if schema.startswith("pg_") or schema == "information_schema":
+            return False
+        return is_grantable_name(name)
+
+    def permits(self, parts: Sequence[str]) -> bool:
+        """Whether the call whose parsed name components are ``parts`` is operator-granted."""
+        if not self.grantable_parts(parts):
+            return False
+        schema, name = parts
+        return f"{schema}.{name}" in self.exact or schema in self.schemas
+
+    @staticmethod
+    def grant_hint(parts: Sequence[str]) -> str | None:
+        """The ``MCPG_ALLOWED_FUNCTIONS`` value that would permit this call, or ``None`` if none could."""
+        if len(parts) == 1 and _PLAIN_IDENTIFIER.match(parts[0]) and is_grantable_name(parts[0]):
+            return f"schema.{parts[0]}"
+        if OperatorFunctionPolicy.grantable_parts(parts):
+            return ".".join(parts)
+        return None
+
+
+_operator_functions = OperatorFunctionPolicy()
+
+
+def set_operator_functions(entries: Iterable[str]) -> None:
+    """Replace the operator-granted function policy (call once at startup)."""
+    global _operator_functions
+    items = [e.strip().lower() for e in entries if e.strip()]
+    _operator_functions = OperatorFunctionPolicy(
+        exact=frozenset(e for e in items if not e.endswith(".*")),
+        schemas=frozenset(e[:-2] for e in items if e.endswith(".*")),
+    )
+
+
+def operator_functions() -> OperatorFunctionPolicy:
+    """The current operator-granted function policy (empty unless configured)."""
+    return _operator_functions
+
 
 ALLOWED_FUNCTIONS: set[str] = {
     # Aggregate functions

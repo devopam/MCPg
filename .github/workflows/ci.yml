@@ -82,17 +82,15 @@ jobs:
   test:
     name: Tests (PG ${{ matrix.postgres }})
     runs-on: ubuntu-latest
-    # PG 19 is beta. We track it as an experimental matrix entry —
-    # failures are reported but don't fail the job. Promoted to
-    # required once PG 19 reaches GA (issue #120, Phase 3).
+    # Only the lanes flagged `experimental` below (WarehousePG) report
+    # failures without failing the job. PG 19 reached GA and is a regular lane
+    # (issue #120, Phase 3).
     continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
-        postgres: ["14", "15", "16", "17", "18"]
+        postgres: ["14", "15", "16", "17", "18", "19"]
         include:
-          - postgres: "19"
-            experimental: true
           # WarehousePG (Greenplum-derived MPP) characterisation lane.
           # Pinned to woblerr/warehousepg:7.4.1-WHPG — see
           # .github/ci-postgres-warehousepg.Dockerfile (single source of
@@ -169,9 +167,6 @@ jobs:
           bindir="/usr/lib/postgresql/${PG_CLIENT_VERSION}/bin"
           if [ -x "$bindir/pg_dump" ]; then
             echo "$bindir" >> "$GITHUB_PATH"
-          elif [ "$PG_MATRIX" = "19" ]; then
-            # PG 19 client packages can be absent during the beta window.
-            echo "::warning::$bindir/pg_dump not found — using the default client."
           else
             echo "::error::$bindir/pg_dump not found after client install."
             exit 1
@@ -186,14 +181,8 @@ jobs:
           # "Head https://registry-1.docker.io/...: i/o timeout"). That
           # is transient infra, not a code failure, so retry the build
           # with exponential backoff before giving up.
-          # PG 19 (beta) needs a separate Dockerfile — pgvector doesn't
-          # publish a `pg19` image tag yet, so we build pgvector from source
-          # against `postgres:19beta1`. Drop this branch once pgvector ships
-          # a PG 19 image (issue #120 Phase 3, on GA).
           DOCKERFILE=".github/ci-postgres.Dockerfile"
-          if [ "${{ matrix.postgres }}" = "19" ]; then
-            DOCKERFILE=".github/ci-postgres-pg19.Dockerfile"
-          elif [ "${{ matrix.postgres }}" = "warehousepg-latest" ]; then
+          if [ "${{ matrix.postgres }}" = "warehousepg-latest" ]; then
             # WarehousePG (Greenplum-derived MPP) lane — see roadmap 15.8
             # and .github/ci-postgres-warehousepg.Dockerfile. The matrix
             # entry is `continue-on-error: true` so an upstream image
@@ -282,7 +271,7 @@ jobs:
   # TimescaleDB tool family (docs/plans/timescaledb-tools.md). The main matrix
   # images do not ship the extension, so tests/integration/test_timescaledb_integration.py
   # skips there; this job runs it against the official TimescaleDB image.
-  # Experimental (continue-on-error) like the PG 19 / WarehousePG lanes: the
+  # Experimental (continue-on-error) like the WarehousePG lane: the
   # image tag is unpinned, so upstream churn must not block merges.
   timescaledb:
     name: Tests (TimescaleDB)

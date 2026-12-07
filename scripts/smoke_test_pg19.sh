@@ -2,9 +2,9 @@
 # Live smoke test of every Phase 3 PG 19 tool against a local PostgreSQL 19 Beta.
 #
 # What this does, end-to-end:
-#   1. Builds the existing `.github/ci-postgres-pg19.Dockerfile` image
-#      locally as `mcpg-pg19-smoke` (pgvector built from source on top
-#      of `postgres:19beta1`).
+#   1. Builds the shared `.github/ci-postgres.Dockerfile` image with
+#      `PG_MAJOR=19` locally as `mcpg-pg19-smoke` (`pgvector/pgvector:pg19`
+#      plus PostGIS).
 #   2. Starts the container on port 5443 (deliberately not 5432 so it
 #      doesn't clash with any PG 14-18 you might already have running).
 #   3. Waits for the server to accept connections.
@@ -75,9 +75,9 @@ trap cleanup_on_exit EXIT
 
 down  # idempotent — remove any prior container
 
-echo ">>> Building ${IMAGE} from .github/ci-postgres-pg19.Dockerfile"
+echo ">>> Building ${IMAGE} from .github/ci-postgres.Dockerfile (PG_MAJOR=19)"
 docker build \
-  -f .github/ci-postgres-pg19.Dockerfile \
+  -f .github/ci-postgres.Dockerfile   --build-arg PG_MAJOR=19 \
   -t "${IMAGE}" .
 
 echo ">>> Starting ${CONTAINER} on port ${PORT}"
