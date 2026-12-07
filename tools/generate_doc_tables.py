@@ -113,6 +113,11 @@ _TOOL_ROWS: list[tuple[str, list[str], str]] = [
         "read / **WRITE** / **DDL**",
     ),
     (
+        "pg_turbovec (quantized vector index)",
+        ["_register_pg_turbovec_reads", "_register_pg_turbovec_ddl"],
+        "read / **DDL**",
+    ),
+    (
         "Apache AGE graph + Cypher",
         ["_register_graphs_reads", "_register_graphs_writes", "generate_graph_projection"],
         "read / **DDL** (`create_graph`, `drop_graph`)",

@@ -236,6 +236,15 @@ def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _sql_ident(name: str) -> str:
+    """Quote an identifier for a statement that also carries bound parameters.
+
+    psycopg scans such SQL for placeholders, so a literal ``%`` inside a quoted name must be doubled
+    (verified on pg_turbovec 2.16.4 to fail otherwise). Statements sent without parameters do not need it.
+    """
+    return _quote_ident(name).replace("%", "%%")
+
+
 def _quote_literal(text: str) -> str:
     """Quote a string literal the way ``format('%L')`` would."""
     return "'" + text.replace("'", "''") + "'"
@@ -588,11 +597,11 @@ async def textsearch_run(
     _check_index_matches(info, table=table, column=column)
     config = text_config or info.text_config
 
-    ext = _quote_ident(ext_schema)
+    ext = _sql_ident(ext_schema)
     alias = _TABLE_ALIAS
-    target = f"{alias}.{_quote_ident(column)}"
-    qualified_table = f"{_quote_ident(schema)}.{_quote_ident(table)}"
-    index_ref = _index_ref(schema, index)
+    target = f"{alias}.{_sql_ident(column)}"
+    qualified_table = f"{_sql_ident(schema)}.{_sql_ident(table)}"
+    index_ref = _index_ref(schema, index)  # a bound parameter, not SQL text
     rank = f"{target} OPERATOR({ext}.<@>) {ext}.to_bm25query(%s, %s)"
 
     effective: str | None = None
@@ -618,7 +627,7 @@ async def textsearch_run(
         warnings = await _config_warnings(driver, config)
 
     projection = ", ".join(
-        f"{alias}.{_quote_ident(name)} AS {_quote_ident('c_' + str(i))}" for i, name in enumerate(select_columns)
+        f"{alias}.{_sql_ident(name)} AS {_quote_ident('c_' + str(i))}" for i, name in enumerate(select_columns)
     )
     sql = (
         f"SELECT {projection}, {rank} AS distance FROM {qualified_table} AS {alias} {where_sql}ORDER BY {rank} LIMIT %s"
@@ -703,7 +712,7 @@ async def get_textsearch_index_stats(driver: SqlDriver, schema: str, index: str)
     row-level-security policy hides from the calling role.
     """
     info = await get_textsearch_index_metadata(driver, schema, index)
-    ext = _quote_ident(await _require_extension_schema(driver))
+    ext = _sql_ident(await _require_extension_schema(driver))
     ref = _index_ref(schema, index)
     summary_rows = await driver.execute_query(
         f"SELECT {ext}.bm25_summarize_index(%s) AS s", params=[ref], force_readonly=True
@@ -751,7 +760,7 @@ async def maintain_textsearch_index(
     _validate_identifier(index, "index")
     if action not in _MAINTENANCE_FUNCTIONS:
         raise TextSearchError(f"action must be one of {sorted(_MAINTENANCE_FUNCTIONS)}; got {action!r}")
-    ext = _quote_ident(await _require_extension_schema(driver, on_primary=True))
+    ext = _sql_ident(await _require_extension_schema(driver, on_primary=True))
     preflight = await driver.execute_query(_ASSERT_BM25_SQL, params=[schema, index], force_readonly=False)
     if not preflight:
         raise TextSearchError(f"{schema}.{index} is not a pg_textsearch (bm25) index")
@@ -791,23 +800,44 @@ async def _best_effort_level_counts(driver: SqlDriver, ext: str, ref: str) -> li
 # ---------------------------------------------------------------------------
 
 
-async def _invalid_index_hint(database: Database, schema: str, index: str) -> str:
-    """Describe a leftover INVALID index after a failed CREATE INDEX CONCURRENTLY (best-effort)."""
+async def _invalid_index_hint(database: Database, schema: str, table: str, index: str) -> str:
+    """Describe what a failed CREATE INDEX CONCURRENTLY left behind (best-effort, advisory only).
+
+    The lookup is scoped to this table and to the bm25 access method, so an unrelated index that merely shares
+    the name is reported as a name conflict and never as something to drop. An index that is not yet valid is
+    also what another session's *running* build looks like; ``pg_stat_progress_create_index`` shows builds in
+    this database, but PostgreSQL hides rows from other roles, so a leftover is only *probably* a leftover and
+    the advice says to confirm no build is running first.
+    """
     try:
         rows = await database.driver().execute_query(
-            "SELECT 1 AS invalid FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid "
-            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "SELECT (t.relname = %s AND am.amname = 'bm25') AS ours, "
+            "EXISTS (SELECT 1 FROM pg_stat_progress_create_index p "
+            "WHERE p.index_relid = c.oid AND p.datname = current_database()) AS building "
+            "FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid JOIN pg_class t ON t.oid = ix.indrelid "
+            "JOIN pg_am am ON am.oid = c.relam JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = %s AND c.relname = %s AND NOT ix.indisvalid",
-            params=[schema, index],
+            params=[table, schema, index],
             force_readonly=False,
         )
     except Exception:
         return ""
     if not rows:
         return ""
+    if not rows[0].cells.get("ours"):
+        return (
+            f" An INVALID index named {schema}.{index} already exists on another table or with another access "
+            "method; choose a different index name (it was not created by this request)."
+        )
+    if rows[0].cells.get("building"):
+        return (
+            f" An index named {schema}.{index} exists and a build of it is still in progress (another session may "
+            "be creating it); wait for it to finish instead of dropping it."
+        )
     return (
-        f" An INVALID index named {schema}.{index} was left behind; drop it (DROP INDEX CONCURRENTLY "
-        f"{_index_ref(schema, index)}) before retrying."
+        f" An INVALID index named {schema}.{index} was left behind. Confirm no CREATE INDEX is still running "
+        "(pg_stat_activity; pg_stat_progress_create_index hides builds run by other roles), then drop it "
+        f"(DROP INDEX CONCURRENTLY {_index_ref(schema, index)}) before retrying."
     )
 
 
@@ -870,7 +900,7 @@ async def create_textsearch_index(
     try:
         await database.run_unmanaged(sql)
     except Exception as exc:
-        hint = await _invalid_index_hint(database, schema, index) if concurrently else ""
+        hint = await _invalid_index_hint(database, schema, table, index) if concurrently else ""
         raise TextSearchError(f"CREATE INDEX failed: {exc}.{hint}") from exc
     return CreateTextSearchIndexResult(
         table_schema=schema,

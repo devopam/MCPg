@@ -573,6 +573,12 @@ _TOOL_TO_BUCKET_OVERRIDES: dict[str, str] = {
     "list_partitions": "timeseries_partitioning",
     # list_turboquant_indexes / list_pg_search_indexes are search-bucket.
     "list_turboquant_indexes": "vector_search",
+    "list_turbovec_indexes": "vector_search",
+    "get_turbovec_status": "vector_search",
+    "get_turbovec_index_metadata": "vector_search",
+    "get_turbovec_index_health": "vector_search",
+    "turbovec_search": "vector_search",
+    "create_turbovec_index": "vector_search",
     "list_pg_search_indexes": "text_search",
     "list_textsearch_indexes": "text_search",
     # list_replicas is operational read-replica visibility.
@@ -807,6 +813,7 @@ _TOOL_TO_BUCKET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         # Vector + ANN.
         (r"^(vector_|mmr_|hybrid_|cluster_vectors|cross_table_similarity)", "vector_search"),
         (r"^turboquant_|_turboquant", "vector_search"),
+        (r"^(create_turbovec_index|get_turbovec_|turbovec_search)", "vector_search"),
         (r"^analyze_(distance|hnsw|vector)", "vector_search"),
         (r"^recommend_(vector|turboquant)", "vector_search"),
         (r"^import_vectors", "vector_search"),

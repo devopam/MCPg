@@ -65,6 +65,7 @@ from mcpg import (
     pg_prewarm,
     pg_search,
     pg_textsearch,
+    pg_turbovec,
     pgq,
     pitr,
     prisma,
@@ -4371,19 +4372,226 @@ def _register_pg_textsearch_ddl(server: MCPServer[AppContext]) -> None:
         settings = ctx.request_context.lifespan_context.settings
         pg_textsearch.require_untenanted(settings.default_role, settings.allowed_roles)
         database = ctx.request_context.lifespan_context.database
-        result = await pg_textsearch.create_textsearch_index(
-            database,
+        try:
+            return await pg_textsearch.create_textsearch_index(
+                database,
+                schema=schema,
+                table=table,
+                column=column,
+                index=index_name,
+                text_config=text_config,
+                k1=k1,
+                b=b,
+                concurrently=concurrently,
+            )
+        finally:
+            # A failed concurrent build can leave an INVALID index behind, so the catalog may have changed.
+            await ctx.request_context.lifespan_context.cache.clear()
+
+
+def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
+    @server.tool(
+        name="get_turbovec_status",
+        description=_with_example(
+            "Report whether the pg_turbovec extension (quantized vector index, "
+            "``USING turbovec``) is available, installed and loaded: its "
+            "version, how many turbovec indexes exist, and the tuning settings "
+            "in effect (oversample, rerank_multiplier, search_k, probes, ...). "
+            "No shared_preload_libraries entry is needed; the turbovec.* "
+            "settings only appear once the library is loaded in the session. "
+            "The first query on each new connection materialises the index "
+            "into a backend-local cache and is slow. "
+            "Returns an object with `installed`, `available`, `version`, "
+            "`library_loaded`, `index_count`, `settings`, and `notes`.",
+            "get_turbovec_status()",
+        ),
+    )
+    async def get_turbovec_status(ctx: _Ctx, database: _DatabaseArg = None) -> pg_turbovec.TurboVecStatus:
+        return await pg_turbovec.get_turbovec_status(_driver(ctx, database))
+
+    @server.tool(
+        name="list_turbovec_indexes",
+        description=_with_example(
+            "List every pg_turbovec index with its operator class and metric, "
+            "bit_width, lists, dim, size, whether it is an expression or "
+            "partial index, and its full definition. Returns an empty list "
+            "when the extension is not installed; otherwise a list of objects "
+            "with `table_schema`, `index`, `table`, `columns`, `opclass`, "
+            "`metric`, `bit_width`, `lists`, `dim`, `size_bytes`, "
+            "`is_expression`, `is_partial`, `definition`, and `index_options`.",
+            "list_turbovec_indexes()",
+        ),
+    )
+    async def list_turbovec_indexes(ctx: _Ctx, database: _DatabaseArg = None) -> list[pg_turbovec.TurboVecIndexInfo]:
+        return await pg_turbovec.list_turbovec_indexes(_driver(ctx, database))
+
+    @server.tool(
+        name="get_turbovec_index_metadata",
+        description=_with_example(
+            "Fetch one pg_turbovec index (schema.index). Raises when the "
+            "extension is not installed or no turbovec index has that name. "
+            "Returns an object with `table_schema`, `index`, `table`, "
+            "`columns`, `opclass`, `metric`, `bit_width`, `lists`, `dim`, "
+            "`size_bytes`, `is_expression`, `is_partial`, `definition`, and "
+            "`index_options` (every reloption).",
+            "get_turbovec_index_metadata(schema='public', index='items_emb_ip')",
+        ),
+    )
+    async def get_turbovec_index_metadata(
+        ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
+    ) -> pg_turbovec.TurboVecIndexInfo:
+        return await pg_turbovec.get_turbovec_index_metadata(_driver(ctx, database), schema, index)
+
+    @server.tool(
+        name="get_turbovec_index_health",
+        description=_with_example(
+            "The extension's own degradation and integrity report for one "
+            "turbovec index (index_degradation + turbovec_check): whether it "
+            "is degraded and the estimated slowdown, the vector and slot "
+            "counts, whether they match, tombstone density, and corruption "
+            "flags. Deleting rows did not mark an index degraded in testing; "
+            "REINDEX reclaims space and refreshes the counts. Read-only. "
+            "Returns an object with `table_schema`, `index`, `degraded`, "
+            "`lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, "
+            "`recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, "
+            "`duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.",
+            "get_turbovec_index_health(schema='public', index='items_emb_ip')",
+        ),
+    )
+    async def get_turbovec_index_health(
+        ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
+    ) -> pg_turbovec.TurboVecIndexHealth:
+        return await pg_turbovec.get_turbovec_index_health(_driver(ctx, database), schema, index)
+
+    @server.tool(
+        name="turbovec_search",
+        description=_with_example(
+            "Nearest neighbours of ``query_vector`` in a vector column, ordered "
+            "by the chosen ``metric``: inner_product (operator <#>, the "
+            "extension default; a NEGATIVE inner product, smaller is closer), "
+            "cosine (<=>), l2 (<->) or l1 (<+>). The column is a native "
+            "turbovec.vector, or a pgvector vector / halfvec column (cast "
+            "through real[]). The index is used only if one exists whose "
+            "operator class matches the metric; otherwise this is an exact "
+            "sequential scan and ``warnings`` says so. ``columns`` lists the "
+            "columns each hit returns (for example the primary key); ``limit`` "
+            "is 1..1000. Rows with a NULL distance are dropped. Read-only. "
+            "RECALL: at the extension's default (turbovec.oversample = 1) a "
+            "search recalled only about 27% of the true top 10 on clustered "
+            "100k x 64-d data; oversample=20 (with rerank_multiplier=256 on a "
+            "flat index) recalled about 97%. Pass "
+            "``oversample`` (1..100), ``rerank_multiplier`` (1..1024), "
+            "``search_k`` (1..100000) or ``probes`` (1..65536, IVF only) to set "
+            "that turbovec.* setting for this one query (applied with SET LOCAL, "
+            "never leaking to other calls); anything you omit falls back to the "
+            "server defaults MCPG_TURBOVEC_OVERSAMPLE / _RERANK_MULTIPLIER / "
+            "_SEARCH_K / _PROBES, then to the session's own value. A large "
+            "search_k can be slow. Measure recall on your own data. "
+            "Returns an object with `table_schema`, `table`, `column`, "
+            "`metric`, `operator`, `limit`, `hits` (each `distance` and "
+            "`row`), `warnings` (including when oversample is left at 1), and "
+            "`settings_applied` (the turbovec.* values set for this query).",
+            "turbovec_search(schema='public', table='items', column='embedding', "
+            "query_vector=[0.1, 0.2, 0.3], columns=['id'], metric='cosine', limit=10, oversample=20)",
+        ),
+    )
+    async def turbovec_search(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        query_vector: list[float],
+        columns: list[str],
+        metric: str = "inner_product",
+        limit: int = 10,
+        oversample: float | None = None,
+        rerank_multiplier: float | None = None,
+        search_k: int | None = None,
+        probes: int | None = None,
+        database: _DatabaseArg = None,
+    ) -> pg_turbovec.TurboVecSearchResult:
+        settings = ctx.request_context.lifespan_context.settings
+        return await pg_turbovec.turbovec_search(
+            _driver(ctx, database),
             schema=schema,
             table=table,
             column=column,
-            index=index_name,
-            text_config=text_config,
-            k1=k1,
-            b=b,
-            concurrently=concurrently,
+            query_vector=query_vector,
+            columns=columns,
+            metric=metric,
+            limit=limit,
+            tuning=pg_turbovec.TurboVecTuning(
+                oversample=oversample, rerank_multiplier=rerank_multiplier, search_k=search_k, probes=probes
+            ),
+            defaults=pg_turbovec.TurboVecTuning(
+                oversample=settings.turbovec_oversample,
+                rerank_multiplier=settings.turbovec_rerank_multiplier,
+                search_k=settings.turbovec_search_k,
+                probes=settings.turbovec_probes,
+            ),
         )
-        await ctx.request_context.lifespan_context.cache.clear()
-        return result
+
+
+def _register_pg_turbovec_ddl(server: MCPServer[AppContext]) -> None:
+    @server.tool(
+        name="create_turbovec_index",
+        description=_with_example(
+            "Build CREATE INDEX [CONCURRENTLY] … USING turbovec over one "
+            "vector column and run it on autocommit (CONCURRENTLY cannot run "
+            "inside a transaction). ``metric`` is inner_product (default), "
+            "cosine, l2 or l1 and selects the operator class. A native "
+            "turbovec.vector column is indexed directly; a pgvector vector / "
+            "halfvec column is indexed through the fixed expression "
+            "(col::real[])::turbovec.vector. The vector dimensionality must "
+            "be a multiple of 8 or the build fails. Optional ``bit_width`` "
+            "(1..4, default 4), ``lists`` (0..1000000; 0 = flat) and ``dim`` "
+            "(0 = auto, else a multiple of 8) go in the WITH clause; omitted "
+            "options use the extension's defaults. One column only (multi-column indexes are not "
+            "supported); the deprecated graph option is not offered. If a "
+            "concurrent build fails it can leave an INVALID index; the error "
+            "says how to drop it. Performs DDL — requires unrestricted mode + "
+            "MCPG_ALLOW_DDL, and is refused when MCPG_DEFAULT_ROLE / "
+            "MCPG_ALLOWED_ROLES is set (it runs as the connection login); "
+            "pg_turbovec installed. "
+            "Returns an object with `table_schema`, `table`, `column`, `index`, "
+            "`metric`, `opclass`, `options`, `expression`, `concurrently`, and "
+            "`create_sql`.",
+            "create_turbovec_index(schema='public', table='items', column='embedding', "
+            "index_name='items_embedding_ip', metric='inner_product', bit_width=4)",
+        ),
+    )
+    async def create_turbovec_index(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        index_name: str,
+        metric: str = "inner_product",
+        bit_width: int | None = None,
+        lists: int | None = None,
+        dim: int | None = None,
+        *,
+        concurrently: bool = True,
+    ) -> pg_turbovec.CreateTurboVecIndexResult:
+        settings = ctx.request_context.lifespan_context.settings
+        pg_turbovec.require_untenanted(settings.default_role, settings.allowed_roles)
+        database = ctx.request_context.lifespan_context.database
+        try:
+            return await pg_turbovec.create_turbovec_index(
+                database,
+                schema=schema,
+                table=table,
+                column=column,
+                index=index_name,
+                metric=metric,
+                bit_width=bit_width,
+                lists=lists,
+                dim=dim,
+                concurrently=concurrently,
+            )
+        finally:
+            # A failed concurrent build can leave an INVALID index behind, so the catalog may have changed.
+            await ctx.request_context.lifespan_context.cache.clear()
 
 
 def _register_pg_search_reads(server: MCPServer[AppContext]) -> None:
@@ -7265,6 +7473,7 @@ _NON_DESTRUCTIVE_WRITE_TOOLS = frozenset(
         "create_hypertable",
         "create_pg_search_index",
         "create_textsearch_index",
+        "create_turbovec_index",
         "create_property_graph",
         "create_publication",
         "create_redis_cache_server",
@@ -7469,6 +7678,7 @@ def register_tools(  # noqa: C901
         _register_turboquant_reads(server)
         _register_pg_search_reads(server)
         _register_pg_textsearch_reads(server)
+        _register_pg_turbovec_reads(server)
         _register_timescaledb_reads(server)
         timescaledb_tools.register_timescaledb_reads(server)
         _register_graphs_reads(server)
@@ -7511,6 +7721,7 @@ def register_tools(  # noqa: C901
         _register_turboquant_ddl(server)
         _register_pg_search_ddl(server)
         _register_pg_textsearch_ddl(server)
+        _register_pg_turbovec_ddl(server)
         _register_rag_telemetry_ddl(server)
         _register_timescaledb_writes(server)
         timescaledb_tools.register_timescaledb_ddl(server)

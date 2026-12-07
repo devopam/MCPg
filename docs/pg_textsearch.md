@@ -29,10 +29,11 @@ RUN apt-get update \
  && cd /src && make && make install
 ```
 
-then build, start with the library preloaded, and run the tests:
+then build, start with the library preloaded, and run the tests. Name the file `Dockerfile.pgts` and build with
+`-f Dockerfile.pgts` so it cannot overwrite the repository's own `Dockerfile`:
 
 ```bash
-docker build -t pgts-try .
+docker build -f Dockerfile.pgts -t pgts-try .
 docker run -d --name pgts -e POSTGRES_PASSWORD=pw -p 55441:5432 pgts-try -c shared_preload_libraries=pg_textsearch
 MCPG_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:55441/postgres \
   uv run pytest tests/integration/test_pg_textsearch_integration.py -v

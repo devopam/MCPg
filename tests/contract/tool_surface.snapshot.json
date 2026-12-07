@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 288
+    "tool_count": 294
   },
   "tools": [
     {
@@ -2124,6 +2124,84 @@
         "type": "object"
       },
       "name": "create_turboquant_index"
+    },
+    {
+      "description": "Build CREATE INDEX [CONCURRENTLY] … USING turbovec over one vector column and run it on autocommit (CONCURRENTLY cannot run inside a transaction). ``metric`` is inner_product (default), cosine, l2 or l1 and selects the operator class. A native turbovec.vector column is indexed directly; a pgvector vector / halfvec column is indexed through the fixed expression (col::real[])::turbovec.vector. The vector dimensionality must be a multiple of 8 or the build fails. Optional ``bit_width`` (1..4, default 4), ``lists`` (0..1000000; 0 = flat) and ``dim`` (0 = auto, else a multiple of 8) go in the WITH clause; omitted options use the extension's defaults. One column only (multi-column indexes are not supported); the deprecated graph option is not offered. If a concurrent build fails it can leave an INVALID index; the error says how to drop it. Performs DDL — requires unrestricted mode + MCPG_ALLOW_DDL, and is refused when MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set (it runs as the connection login); pg_turbovec installed. Returns an object with `table_schema`, `table`, `column`, `index`, `metric`, `opclass`, `options`, `expression`, `concurrently`, and `create_sql`.\n\nExample: `create_turbovec_index(schema='public', table='items', column='embedding', index_name='items_embedding_ip', metric='inner_product', bit_width=4)`",
+      "inputSchema": {
+        "properties": {
+          "bit_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bit Width"
+          },
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "concurrently": {
+            "default": true,
+            "title": "Concurrently",
+            "type": "boolean"
+          },
+          "dim": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dim"
+          },
+          "index_name": {
+            "title": "Index Name",
+            "type": "string"
+          },
+          "lists": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lists"
+          },
+          "metric": {
+            "default": "inner_product",
+            "title": "Metric",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "index_name"
+        ],
+        "title": "create_turbovec_indexArguments",
+        "type": "object"
+      },
+      "name": "create_turbovec_index"
     },
     {
       "description": "Find the k rows in target_schema.target_table most similar to a specific row in source_schema.source_table. Locates the source row via source_id_column = source_id_value, reads its embedding from source_embedding_column, then issues a pgvector k-NN query against target_embedding_column. Both columns must be vector(N) of the same N — verified from the catalog up front so a mismatch fails with a clear error rather than a cast error. Useful for entity-resolution / linking across tables whose embeddings come from different models but share a dimension. Returns source_embedding_found=false when no row matches the id value. Reports available=false if pgvector is not installed.",
@@ -4564,6 +4642,99 @@
       "name": "get_turboquant_last_scan_stats"
     },
     {
+      "description": "The extension's own degradation and integrity report for one turbovec index (index_degradation + turbovec_check): whether it is degraded and the estimated slowdown, the vector and slot counts, whether they match, tombstone density, and corruption flags. Deleting rows did not mark an index degraded in testing; REINDEX reclaims space and refreshes the counts. Read-only. Returns an object with `table_schema`, `index`, `degraded`, `lists`, `n_vectors`, `scan_fraction`, `est_slowdown`, `recovery`, `wire_version`, `kind`, `slot_count`, `count_matches`, `duplicate_id`, `is_corrupt`, `tombstone_density`, and `reason`.\n\nExample: `get_turbovec_index_health(schema='public', index='items_emb_ip')`",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "index"
+        ],
+        "title": "get_turbovec_index_healthArguments",
+        "type": "object"
+      },
+      "name": "get_turbovec_index_health"
+    },
+    {
+      "description": "Fetch one pg_turbovec index (schema.index). Raises when the extension is not installed or no turbovec index has that name. Returns an object with `table_schema`, `index`, `table`, `columns`, `opclass`, `metric`, `bit_width`, `lists`, `dim`, `size_bytes`, `is_expression`, `is_partial`, `definition`, and `index_options` (every reloption).\n\nExample: `get_turbovec_index_metadata(schema='public', index='items_emb_ip')`",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "index"
+        ],
+        "title": "get_turbovec_index_metadataArguments",
+        "type": "object"
+      },
+      "name": "get_turbovec_index_metadata"
+    },
+    {
+      "description": "Report whether the pg_turbovec extension (quantized vector index, ``USING turbovec``) is available, installed and loaded: its version, how many turbovec indexes exist, and the tuning settings in effect (oversample, rerank_multiplier, search_k, probes, ...). No shared_preload_libraries entry is needed; the turbovec.* settings only appear once the library is loaded in the session. The first query on each new connection materialises the index into a backend-local cache and is slow. Returns an object with `installed`, `available`, `version`, `library_loaded`, `index_count`, `settings`, and `notes`.\n\nExample: `get_turbovec_status()`",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          }
+        },
+        "title": "get_turbovec_statusArguments",
+        "type": "object"
+      },
+      "name": "get_turbovec_status"
+    },
+    {
       "description": "Report whether PG 19's `WAIT FOR LSN` is usable on this server. Also reports whether the current backend is a standby (the only context where the wait does meaningful work). Never raises. On PG ≤ 18 returns `available=false` and points at the poll-loop fallback. Returns an object with `available` (bool), `server_version_num` (int), `server_version`, `is_in_recovery` (bool), and `detail`.\n\nExample: `get_wait_for_lsn_status()`",
       "inputSchema": {
         "properties": {
@@ -6215,6 +6386,29 @@
         "type": "object"
       },
       "name": "list_turboquant_indexes"
+    },
+    {
+      "description": "List every pg_turbovec index with its operator class and metric, bit_width, lists, dim, size, whether it is an expression or partial index, and its full definition. Returns an empty list when the extension is not installed; otherwise a list of objects with `table_schema`, `index`, `table`, `columns`, `opclass`, `metric`, `bit_width`, `lists`, `dim`, `size_bytes`, `is_expression`, `is_partial`, `definition`, and `index_options`.\n\nExample: `list_turbovec_indexes()`",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          }
+        },
+        "title": "list_turbovec_indexesArguments",
+        "type": "object"
+      },
+      "name": "list_turbovec_indexes"
     },
     {
       "description": "List on-disk migration scripts that haven't been applied yet. Walks `scripts_dir` (one level deep) for framework-specific files — Flyway `V<version>__<desc>.sql`, Alembic `<revision>_<slug>.py`, Liquibase `<changeset>.sql` — extracts each script's identifier from its filename, then cross-references against the framework's history table (`flyway_schema_history`, `alembic_version`, `databasechangelog`). Returns the pending list, the applied identifiers, and a one-line first-comment preview per pending script. `available=false` when no history table exists yet (greenfield database); the pending list still surfaces every on-disk script so a from-scratch plan is possible. Read-only DB-side; filesystem access is gated by `MCPG_MIGRATION_SCRIPTS_ROOTS` — by default the tool refuses every path.",
@@ -10074,6 +10268,120 @@
         "type": "object"
       },
       "name": "turboquant_rerank_candidates"
+    },
+    {
+      "description": "Nearest neighbours of ``query_vector`` in a vector column, ordered by the chosen ``metric``: inner_product (operator <#>, the extension default; a NEGATIVE inner product, smaller is closer), cosine (<=>), l2 (<->) or l1 (<+>). The column is a native turbovec.vector, or a pgvector vector / halfvec column (cast through real[]). The index is used only if one exists whose operator class matches the metric; otherwise this is an exact sequential scan and ``warnings`` says so. ``columns`` lists the columns each hit returns (for example the primary key); ``limit`` is 1..1000. Rows with a NULL distance are dropped. Read-only. RECALL: at the extension's default (turbovec.oversample = 1) a search recalled only about 27% of the true top 10 on clustered 100k x 64-d data; oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass ``oversample`` (1..100), ``rerank_multiplier`` (1..1024), ``search_k`` (1..100000) or ``probes`` (1..65536, IVF only) to set that turbovec.* setting for this one query (applied with SET LOCAL, never leaking to other calls); anything you omit falls back to the server defaults MCPG_TURBOVEC_OVERSAMPLE / _RERANK_MULTIPLIER / _SEARCH_K / _PROBES, then to the session's own value. A large search_k can be slow. Measure recall on your own data. Returns an object with `table_schema`, `table`, `column`, `metric`, `operator`, `limit`, `hits` (each `distance` and `row`), `warnings` (including when oversample is left at 1), and `settings_applied` (the turbovec.* values set for this query).\n\nExample: `turbovec_search(schema='public', table='items', column='embedding', query_vector=[0.1, 0.2, 0.3], columns=['id'], metric='cosine', limit=10, oversample=20)`",
+      "inputSchema": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "limit": {
+            "default": 10,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "metric": {
+            "default": "inner_product",
+            "title": "Metric",
+            "type": "string"
+          },
+          "oversample": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Oversample"
+          },
+          "probes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Probes"
+          },
+          "query_vector": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Query Vector",
+            "type": "array"
+          },
+          "rerank_multiplier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rerank Multiplier"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "search_k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search K"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "query_vector",
+          "columns"
+        ],
+        "title": "turbovec_searchArguments",
+        "type": "object"
+      },
+      "name": "turbovec_search"
     },
     {
       "description": "Remove an autowarm pg_cron job by name. Idempotent — returns ``removed=false`` when the job didn't exist (or pg_cron isn't installed). Returns an object with `name` and `removed` (bool).\n\nExample: `unschedule_autowarm(name='mcpg_autowarm')`",

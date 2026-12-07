@@ -46,6 +46,7 @@ ENABLEABLE_EXTENSIONS = frozenset(
         "pg_turboquant",
         "pg_search",
         "pg_textsearch",
+        "pg_turbovec",
     }
 )
 

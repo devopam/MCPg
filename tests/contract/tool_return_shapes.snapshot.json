@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 263
+    "tool_count": 269
   },
   "tools": {
     "add_compression_policy": {
@@ -401,6 +401,22 @@
         "schema",
         "started_at",
         "table"
+      ],
+      "kind": "scalar"
+    },
+    "create_turbovec_index": {
+      "dataclass": "CreateTurboVecIndexResult",
+      "fields": [
+        "column",
+        "concurrently",
+        "create_sql",
+        "expression",
+        "index",
+        "metric",
+        "opclass",
+        "options",
+        "table",
+        "table_schema"
       ],
       "kind": "scalar"
     },
@@ -1014,6 +1030,62 @@
     "get_turboquant_last_scan_stats": {
       "kind": "opaque"
     },
+    "get_turbovec_index_health": {
+      "dataclass": "TurboVecIndexHealth",
+      "fields": [
+        "count_matches",
+        "degraded",
+        "duplicate_id",
+        "est_slowdown",
+        "index",
+        "is_corrupt",
+        "kind",
+        "lists",
+        "n_vectors",
+        "reason",
+        "recovery",
+        "scan_fraction",
+        "slot_count",
+        "table_schema",
+        "tombstone_density",
+        "wire_version"
+      ],
+      "kind": "scalar"
+    },
+    "get_turbovec_index_metadata": {
+      "dataclass": "TurboVecIndexInfo",
+      "fields": [
+        "bit_width",
+        "columns",
+        "definition",
+        "dim",
+        "index",
+        "index_options",
+        "is_expression",
+        "is_partial",
+        "is_valid",
+        "lists",
+        "metric",
+        "opclass",
+        "size_bytes",
+        "table",
+        "table_schema"
+      ],
+      "kind": "scalar"
+    },
+    "get_turbovec_status": {
+      "dataclass": "TurboVecStatus",
+      "fields": [
+        "available",
+        "index_count",
+        "installed",
+        "library_loaded",
+        "notes",
+        "settings",
+        "version"
+      ],
+      "kind": "scalar"
+    },
     "get_wait_for_lsn_status": {
       "dataclass": "WaitForLsnStatus",
       "fields": [
@@ -1564,6 +1636,27 @@
         "raw_metadata",
         "schema",
         "table"
+      ],
+      "kind": "list"
+    },
+    "list_turbovec_indexes": {
+      "dataclass": "TurboVecIndexInfo",
+      "fields": [
+        "bit_width",
+        "columns",
+        "definition",
+        "dim",
+        "index",
+        "index_options",
+        "is_expression",
+        "is_partial",
+        "is_valid",
+        "lists",
+        "metric",
+        "opclass",
+        "size_bytes",
+        "table",
+        "table_schema"
       ],
       "kind": "list"
     },
@@ -2375,6 +2468,21 @@
         "exact_rank"
       ],
       "kind": "list"
+    },
+    "turbovec_search": {
+      "dataclass": "TurboVecSearchResult",
+      "fields": [
+        "column",
+        "hits",
+        "limit",
+        "metric",
+        "operator",
+        "settings_applied",
+        "table",
+        "table_schema",
+        "warnings"
+      ],
+      "kind": "scalar"
     },
     "unschedule_autowarm": {
       "dataclass": "UnscheduleAutowarmResult",

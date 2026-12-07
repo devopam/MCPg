@@ -1161,3 +1161,58 @@ def test_pool_check_connections_accepts_true_values() -> None:
 def test_pool_check_connections_rejects_invalid_value() -> None:
     with pytest.raises(ConfigError, match="MCPG_POOL_CHECK_CONNECTIONS"):
         load_settings({"MCPG_DATABASE_URL": _DB_URL, "MCPG_POOL_CHECK_CONNECTIONS": "maybe"})
+
+
+# --------------------------------------------------------------------------
+# MCPG_TURBOVEC_* server defaults for pg_turbovec searches
+# --------------------------------------------------------------------------
+
+
+def test_turbovec_defaults_are_unset_by_default() -> None:
+    settings = load_settings({"MCPG_DATABASE_URL": _DB_URL})
+
+    assert (
+        settings.turbovec_oversample,
+        settings.turbovec_rerank_multiplier,
+        settings.turbovec_search_k,
+        settings.turbovec_probes,
+    ) == (None, None, None, None)
+
+
+def test_turbovec_defaults_are_parsed() -> None:
+    settings = load_settings(
+        {
+            "MCPG_DATABASE_URL": _DB_URL,
+            "MCPG_TURBOVEC_OVERSAMPLE": "20",
+            "MCPG_TURBOVEC_RERANK_MULTIPLIER": "256.5",
+            "MCPG_TURBOVEC_SEARCH_K": "1000",
+            "MCPG_TURBOVEC_PROBES": "64",
+        }
+    )
+
+    assert (settings.turbovec_oversample, settings.turbovec_rerank_multiplier) == (20.0, 256.5)
+    assert (settings.turbovec_search_k, settings.turbovec_probes) == (1000, 64)
+    assert "turbovec_oversample=20.0" in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("MCPG_TURBOVEC_OVERSAMPLE", "0.5"),
+        ("MCPG_TURBOVEC_OVERSAMPLE", "101"),
+        ("MCPG_TURBOVEC_OVERSAMPLE", "nan"),
+        ("MCPG_TURBOVEC_OVERSAMPLE", "fast"),
+        ("MCPG_TURBOVEC_OVERSAMPLE", ""),
+        ("MCPG_TURBOVEC_RERANK_MULTIPLIER", "0"),
+        ("MCPG_TURBOVEC_RERANK_MULTIPLIER", "2000"),
+        ("MCPG_TURBOVEC_SEARCH_K", "0"),
+        ("MCPG_TURBOVEC_SEARCH_K", "1.5"),
+        ("MCPG_TURBOVEC_SEARCH_K", "100001"),
+        ("MCPG_TURBOVEC_PROBES", "0"),
+        ("MCPG_TURBOVEC_PROBES", "65537"),
+        ("MCPG_TURBOVEC_PROBES", "many"),
+    ],
+)
+def test_turbovec_defaults_reject_values_outside_the_extensions_ranges(variable: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=variable):
+        load_settings({"MCPG_DATABASE_URL": _DB_URL, variable: value})
