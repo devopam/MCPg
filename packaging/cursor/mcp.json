@@ -3,7 +3,7 @@
     "mcpg": {
       "command": "uvx",
       "args": [
-        "mcpg@0.8.4"
+        "mcpg@0.8.5"
       ],
       "env": {
         "MCPG_DATABASE_URL": "${MCPG_DATABASE_URL}",

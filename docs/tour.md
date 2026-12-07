@@ -12,7 +12,7 @@ the tool name + how its parameters land (required first, common
 defaults after). Capability gates are noted in section titles where
 they apply. A few specialist areas (PITR, WarehousePG MPP, Redis FDW,
 SQL/PGQ property graphs, `pg_prewarm`, `pg_repack`, PG 19 runtime
-toggles) aren't walked below — see the [tool index](tools.md#tool-index-281-tools)
+toggles) aren't walked below — see the [tool index](tools.md#tool-index-294-tools)
 for those.
 
 ---

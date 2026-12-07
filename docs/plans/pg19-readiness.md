@@ -48,12 +48,12 @@ that accidentally deletes a tool fails CI.
 
 ## Phase 1 — what landed
 
-- `.github/workflows/ci.yml`: PG 19 added to the test matrix with `continue-on-error` (non-blocking until GA).
+- `.github/workflows/ci.yml`: PG 19 was added to the test matrix with `continue-on-error` while it was a beta. *(Historical: it is now a regular, blocking lane on the GA image.)*
 - *(historical)* `.github/ci-postgres-pg19.Dockerfile`: a standalone beta-era Dockerfile that built pgvector from source on top of `postgres:19beta1`. Removed after GA: PG 19 now uses the shared `.github/ci-postgres.Dockerfile` with `PG_MAJOR=19`.
 - `pyproject.toml` / `README.md`: PG version range updated.
 - This document.
 
-PostGIS is intentionally omitted from the PG 19 image — no `postgresql-19-postgis-3` apt package is published yet. Tests that require PostGIS will fail under PG 19; failures are non-blocking via the `continue-on-error` matrix entry.
+*(Historical, beta era.)* PostGIS was omitted from the beta image because no `postgresql-19-postgis-3` package existed yet, so PostGIS-dependent tests were expected to fail non-blockingly. That package now exists and the PG 19 lane installs PostGIS like PG 14–18.
 
 ## Phase 2 — comprehensive Beta 1 sweep (PO lens)
 

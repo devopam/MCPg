@@ -6,7 +6,7 @@
 
 ## Current state
 
-- **Phase:** post-v0.8.0. Every Batch (A–G) from the original
+- **Phase:** post-v0.8.5. Every Batch (A–G) from the original
   shortlist plus the 0.6.x/0.7.x/0.8.x waves have shipped — security (IP
   allowlist, TLS/mTLS, cloud secrets backends), observability
   (slow-call logging + OpenTelemetry), staged migrations + history,
@@ -17,14 +17,17 @@
   the 22-provider NL→SQL fleet, the generated-doc-table drift guard,
   the **first-party SQL-safety kernel** (18.1 de-vendor complete — no
   vendored runtime code remains), the `mcp` 2.0 SDK migration (0.7.0),
-  the Docker MCP Registry submission (21.1/21.2), and **dynamic session
+  the Docker MCP Registry submission (21.1/21.2), **dynamic session
   intent** (roadmap 22 — a `core` session-intent preset plus an opt-in
-  runtime tool-surface growth layer).
-- **Last updated:** 2026-08-19
+  runtime tool-surface growth layer), and in 0.8.5 the **`pg_textsearch`**
+  and **`pg_turbovec`** extension surfaces (each verified against the real
+  extension; see `docs/pg_textsearch.md` / `docs/pg_turbovec.md`),
+  `MCPG_ALLOWED_FUNCTIONS`, and the connection-pool health check.
+- **Last updated:** 2026-12-07
 - **Branch:** `main`
-- **Tool count:** 256 maximal / 186 default read-only (source of truth:
+- **Tool count:** 292 maximal / 201 default read-only (source of truth:
   `tests/contract/tool_surface.snapshot.json`)
-- **Released:** v0.8.0 (2026-08-19)
+- **Released:** v0.8.5 (2026-12-07)
 
 > **Note on this log.** The dated session log below is a historical
 > record that trails off at **2026-05-26** (~90 tools). The nine
@@ -35,7 +38,10 @@
 
 ## Next action
 
-> Trunk is at 0.8.0. The feature roadmap (`docs/feature-shortlist.md`
+> Trunk is at 0.8.5. Open follow-ups: #382 (a pg_textsearch leg for
+> `hybrid_bm25_vector_search`, `audit_database` wiring, expression/partial
+> index creation) and #381 (`vector_search` / `vector_recall_at_k` accepting a
+> turbovec index). The feature roadmap (`docs/feature-shortlist.md`
 > §1–22) is fully shipped; the per-request-tenancy fix for HTTP/SSE
 > landed in 0.7.0 (tenancy redesigned onto `ServerMiddleware`). Two
 > open, non-urgent todos live in agent memory rather than as roadmap

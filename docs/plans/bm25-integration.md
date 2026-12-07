@@ -6,9 +6,10 @@
 > `pg_search_parse_query`, `hybrid_bm25_vector_search`,
 > `create_pg_search_index`, `reindex_pg_search_index`, plus the
 > observability/advisor tools — see the
-> [tool index](../tools.md#tool-index-281-tools). This doc is kept for
-> its design rationale and the deferred-alternatives (`pg_textsearch`,
-> `vchord_bm25`) return conditions; it is no longer a live roadmap.
+> [tool index](../tools.md#tool-index-294-tools). This doc is kept for
+> its design rationale and the return conditions of the remaining deferred
+> alternative (`vchord_bm25`); `pg_textsearch` has since shipped (see the
+> update below). It is no longer a live roadmap.
 > Current gaps live in [feature-shortlist.md](../feature-shortlist.md).
 
 **Target:** `pg_search` (ParadeDB, Tantivy-based) — selected after a
