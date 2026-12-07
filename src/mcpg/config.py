@@ -520,6 +520,15 @@ def _parse_allowed_functions(var: str, raw: str) -> tuple[str, ...]:
         schema = match.group(1)
         if schema.startswith("pg_") or schema in _FORBIDDEN_FUNCTION_SCHEMAS:
             raise ConfigError(f"{var} entry {item.strip()!r} names a system schema, which cannot be allow-listed")
+        name = match.group(2)
+        # Imported lazily: loading settings must not pull in the SQL parser.
+        from mcpg.sql.allowlist import is_grantable_name
+
+        if name != "*" and not is_grantable_name(name):
+            raise ConfigError(
+                f"{var} entry {item.strip()!r} names a function that can never be allow-listed "
+                f"(system, file, large-object, network and sequence functions are refused in every schema)"
+            )
         if entry not in entries:
             entries.append(entry)
     if not entries:

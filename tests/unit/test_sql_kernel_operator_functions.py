@@ -103,7 +103,7 @@ def test_three_part_names_are_never_granted() -> None:
 def test_policy_refuses_system_schemas_even_if_handed_one_directly(schema: str) -> None:
     # Config validation rejects these, but the policy must be safe on its own.
     policy = OperatorFunctionPolicy(exact=frozenset({f"{schema}.f"}), schemas=frozenset({schema}))
-    assert policy.permits(f"{schema}.f") is False
+    assert policy.permits([schema, "f"]) is False
 
 
 def test_set_replaces_the_previous_policy() -> None:
@@ -112,6 +112,56 @@ def test_set_replaces_the_previous_policy() -> None:
     assert operator_functions().exact == frozenset({"t.g"})
     with pytest.raises(ValueError, match=re.escape("s.f is not allowed")):
         _validate("SELECT s.f('A')")
+
+
+def test_quoted_look_alikes_do_not_match_a_grant() -> None:
+    # Review finding: the validator used to lower-case and join the parsed name,
+    # so case-sensitive "S"."F" and the single dotted name "s.f" matched s.f.
+    set_operator_functions(["s.f"])
+    _validate("SELECT s.f('A')")  # the real routine still works
+    for sql in ("""SELECT "S"."F"('A')""", """SELECT "s.f"('A')""", """SELECT s."F"('A')"""):
+        with pytest.raises(ValueError, match="is not allowed"):
+            _validate(sql)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "public.dblink('host=x', 'select 1')",
+        "public.dblink_exec('host=x', 'delete from t')",
+        "public.pg_read_file('/etc/passwd')",
+        "public.lo_import('/etc/passwd')",
+        "public.set_config('log_statement', 'all', false)",
+        "public.nextval('seq')",
+    ],
+)
+def test_a_wildcard_grant_cannot_reach_never_grantable_functions(call: str) -> None:
+    # Review finding: public.* must not reopen dblink & co. when an extension
+    # installs them in that schema.
+    set_operator_functions(["public.*"])
+    with pytest.raises(ValueError, match="cannot be granted"):
+        _validate(f"SELECT {call}")
+
+
+def test_a_wildcard_grant_still_allows_ordinary_user_functions() -> None:
+    set_operator_functions(["public.*"])
+    _validate("SELECT public.term_norm('A')")
+
+
+def test_error_advice_only_suggests_grants_that_can_work() -> None:
+    with pytest.raises(ValueError, match=re.escape("MCPG_ALLOWED_FUNCTIONS=s.f")):
+        _validate("SELECT s.f(1)")
+    with pytest.raises(ValueError, match=re.escape("MCPG_ALLOWED_FUNCTIONS=schema.my_func")):
+        _validate("SELECT my_func(1)")
+    for sql in (
+        "SELECT pg_catalog.pg_read_file('/x')",  # system function
+        "SELECT otherdb.s.f(1)",  # three parts
+        "SELECT public.dblink('a', 'b')",  # never grantable
+        'SELECT "S"."F"(1)',  # case-sensitive name
+    ):
+        with pytest.raises(ValueError, match="cannot be granted") as excinfo:
+            _validate(sql)
+        assert "MCPG_ALLOWED_FUNCTIONS=" not in str(excinfo.value)
 
 
 def test_a_granted_function_still_cannot_smuggle_a_write() -> None:
@@ -148,6 +198,11 @@ def test_setting_is_parsed_lowercased_and_deduplicated() -> None:
         "*",
         "s.",
         ".f",
+        "s.dblink_exec",  # never grantable in any schema
+        "s.pg_read_file",
+        "s.lo_import",
+        "s.set_config",
+        "s.nextval",
     ],
 )
 def test_setting_rejects_unsafe_or_malformed_entries(raw: str) -> None:

@@ -12,7 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   `schema.name` / `schema.*` entries that the SQL-safety validator now accepts in addition to its built-in allowlist,
   so a runbook query can call a trusted user-defined function. Entries must be schema-qualified (a user function
   cannot shadow a built-in), system schemas (`pg_*`, `information_schema`) are refused at startup, and queries still
-  run in a read-only transaction. The refusal message now names the setting. Default: empty (deny).
+  run in a read-only transaction. Grants match the parsed name parts (quoted case-sensitive or dotted names never
+  match), and `pg_*`, `lo_*`, `dblink*`, `set_config` and sequence functions can never be granted, even via `schema.*`. The refusal message now names the setting. Default: empty (deny).
 
 - **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`).
   The pool now runs `AsyncConnectionPool.check_connection` before handing a connection to a tool call.
