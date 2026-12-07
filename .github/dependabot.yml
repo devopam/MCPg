@@ -86,7 +86,7 @@ updates:
   # ---------------------------------------------------------------------------
   # Docker — every Dockerfile in the repo gets its `FROM` lines watched.
   # Three directories: the project Dockerfile at repo root, the CI image
-  # for PG 14-18, and the PG 19 beta scaffold.
+  # for PG 14-19.
   # ---------------------------------------------------------------------------
   - package-ecosystem: "docker"
     directory: "/"
@@ -115,7 +115,7 @@ updates:
     commit-message:
       prefix: "ci(deps)"
       include: "scope"
-    # Pin pgvector/pgvector tag bumps and postgres:19beta1 transitions
+    # Pin pgvector/pgvector tag bumps and postgres major-version transitions
     # for explicit review — those Dockerfiles are part of the PG-version
     # readiness story (issue #120) and deserve eyeballs.
     ignore:

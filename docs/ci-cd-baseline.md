@@ -19,7 +19,7 @@
 1. **PR / main validation** (`ci.yml`)
    - `lint` — ruff check + format --check, mypy on `src/mcpg`
    - `security` — pip-audit --strict (runtime deps), bandit SAST, non-blocking pip-licenses
-   - `test` — matrix PG 14–18 (required) + experimental PG 19 and WarehousePG; coverage gate fail_under=90
+   - `test` — matrix PG 14–19 + experimental WarehousePG; coverage gate fail_under=90
 2. **Static / supply-chain security**
    - `codeql.yml` — CodeQL python + actions languages on PR + main + schedule
    - `actions-security.yml` — zizmor (SARIF) + actionlint (reporting mode)

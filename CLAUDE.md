@@ -84,7 +84,7 @@ bar.
   (`tools/roadmap_linkage.py` validates against
   `docs/feature-shortlist.md`); update `CHANGELOG.md` `[Unreleased]`.
 - **CI:** lint + `mypy src/mcpg`, unit (90% gate), integration matrix
-  (PG 14–18 required; PG 19 + WarehousePG experimental lanes), contract.
+  (PG 14–19; WarehousePG experimental lane), contract.
 
 ## Future work (pinned)
 

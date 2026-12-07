@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **CI: PostgreSQL 19 is a regular lane on the GA image** (issue #120). `Tests (PG 19)` now builds from
+  `pgvector/pgvector:pg19` plus PostGIS, like PG 14-18, instead of building pgvector from `postgres:19beta1`; the
+  beta Dockerfile is removed and the lane is no longer `continue-on-error`. The PG 19 benchmark and smoke scripts
+  use the shared image.
+
 ### Added
 
 - **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`).
