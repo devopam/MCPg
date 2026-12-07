@@ -162,6 +162,9 @@ class DbConnPool:
             # Or tried and failed while we waited: share that failure.
             if self._open_generation != generation and self._open_error is not None:
                 raise ValueError(str(self._open_error)) from self._open_error
+            # Each attempt reports its own outcome: a cancelled or non-ValueError
+            # attempt must not leave the previous failure for later callers.
+            self._open_error = None
             try:
                 pool = await self._open_pool(connection_url)
             except ValueError as exc:

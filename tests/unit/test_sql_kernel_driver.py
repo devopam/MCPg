@@ -495,3 +495,25 @@ async def test_close_waits_for_an_in_flight_open(fake_pool_class):
     assert opened is fake_pool_class.instances[0]
     assert fake_pool_class.instances[0].closed is True
     assert pool.pool is None
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_open_does_not_leave_the_previous_failure_for_later_callers(fake_pool_class):
+    fake_pool_class.open_error = OSError("connection refused")
+    pool = DbConnPool("postgresql://u:p@localhost/db")
+    with pytest.raises(ValueError, match="Connection attempt failed"):
+        await pool.pool_connect()
+
+    # The database is back, but the next attempt is cancelled mid-open.
+    fake_pool_class.open_error = None
+    cancelled = asyncio.create_task(pool.pool_connect())
+    await asyncio.sleep(0)
+    queued = asyncio.create_task(pool.pool_connect())  # queued behind the cancelled attempt
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+
+    # The queued caller retries on its own instead of inheriting the old error.
+    assert await queued is fake_pool_class.instances[-1]
+    assert pool.is_valid is True
