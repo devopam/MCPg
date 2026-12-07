@@ -24,8 +24,10 @@ renamed and no default changed. The tool surface grows from 292 to **294** tools
   their descriptions; they stay pgvector-only on purpose.
 - **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #381, #382). pg_textsearch: library missing from
   `shared_preload_libraries`, INVALID indexes, indexes needing compaction. pg_turbovec: INVALID indexes. Each category is
-  omitted when the extension is absent; a check that cannot run is reported (pg_textsearch) or omits the category
-  (pg_turbovec) rather than claiming success.
+  omitted when the extension is absent. If a pg_textsearch check cannot run, the category reports it
+  (`pg_textsearch:checks_skipped`); if the pg_turbovec index-list probe cannot run, the category is **omitted**, which
+  looks the same as the extension being absent. The pg_textsearch compaction check covers only the first 20 BM25
+  indexes.
 - `Database.is_secondary()`: whether an id names a configured secondary database (the primary answers to `None`,
   `"primary"` and its real database name).
 

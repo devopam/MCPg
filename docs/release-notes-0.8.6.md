@@ -11,11 +11,11 @@ A **0.8.5 → 0.8.6** follow-up. It finishes the pg_textsearch and pg_turbovec w
 
 - **`hybrid_textsearch_vector_search`.** Fuses a pg_textsearch BM25 ranking with a pgvector ranking by Reciprocal Rank Fusion, with each row's rank in each leg.
 - **`turbovec_recall_at_k`.** Measures a turbovec index against an exact scan with the tuning you pass, so you can check what `oversample` and friends buy you on your own data. It warns when the planner did not use an index (a recall of 1.0 would then prove nothing).
-- **`audit_database` now covers pg_textsearch and pg_turbovec.** Preload state, INVALID indexes, indexes needing compaction. A check that cannot run is reported, not hidden.
+- **`audit_database` now covers pg_textsearch and pg_turbovec.** pg_textsearch: preload state, INVALID indexes, indexes needing compaction (the first 20 BM25 indexes only). pg_turbovec: INVALID indexes. If a pg_textsearch check cannot run, the category says so (`pg_textsearch:checks_skipped`); if the pg_turbovec index-list probe cannot run, the category is omitted, which looks the same as the extension being absent.
 
 ## Behaviour change to know about
 
-`get_textsearch_index_stats` and `get_turbovec_index_health` are now **refused on the primary database when `MCPG_DEFAULT_ROLE`, `MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set.** Their figures come from the extension and include rows that row-level security hides, with no per-role variant, so they would show a tenant counts it should not see. Deployments that use tenant roles and call these two tools will now get an error; the other pg_textsearch and pg_turbovec read tools are unaffected. A configured secondary database applies no tenant roles and is not refused. The same guard now also covers an OIDC role claim for the two `create_*_index` tools.
+`get_textsearch_index_stats` and `get_turbovec_index_health` are now **refused on the primary database when `MCPG_DEFAULT_ROLE`, `MCPG_ALLOWED_ROLES` or `MCPG_OIDC_ROLE_CLAIM` is set.** Their figures come from the extension and include rows that row-level security hides, with no per-role variant, so they would show a tenant counts it should not see. Deployments that use tenant roles and call these two tools will now get an error; the other pg_textsearch and pg_turbovec read tools are unaffected. A configured secondary database is not refused either: secondaries apply no tenant roles to any tool, so a deployment that must keep tenants away from a secondary's data should not expose that secondary to them at all. The same guard now also covers an OIDC role claim for the two `create_*_index` tools.
 
 ## Other changes
 
