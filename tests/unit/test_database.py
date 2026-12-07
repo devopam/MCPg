@@ -159,6 +159,26 @@ def test_database_applies_configured_pool_sizes() -> None:
     assert db._pool.max_size == 12
 
 
+@pytest.mark.parametrize("raw", ["true", "false"])
+def test_database_propagates_pool_check_setting_to_every_pool(raw: str) -> None:
+    settings = load_settings(
+        {
+            "MCPG_DATABASE_URL": "postgresql://u:p@localhost/db",
+            "MCPG_REPLICA_URLS": "postgresql://u:p@127.0.0.1:5433/db",
+            "MCPG_SECONDARY_DATABASE_URLS": "analytics=postgresql://u:p@localhost/an",
+            "MCPG_POOL_CHECK_CONNECTIONS": raw,
+        }
+    )
+    expected = raw == "true"
+
+    db = Database(settings)
+
+    assert db._pool.check_connections is expected
+    assert db._secondary_pools["analytics"].check_connections is expected
+    assert db._replica_pool is not None
+    assert [state.pool.check_connections for state in db._replica_pool._states] == [expected]
+
+
 async def test_database_loads_and_applies_timeout_settings() -> None:
     settings = load_settings(
         {
