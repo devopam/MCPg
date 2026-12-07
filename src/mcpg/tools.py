@@ -64,6 +64,7 @@ from mcpg import (
     pg19_stats,
     pg_prewarm,
     pg_search,
+    pg_textsearch,
     pgq,
     pitr,
     prisma,
@@ -4174,6 +4175,217 @@ def _register_turboquant_reads(server: MCPServer[AppContext]) -> None:
         return knobs
 
 
+def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
+    @server.tool(
+        name="get_textsearch_status",
+        description=_with_example(
+            "Report whether the pg_textsearch extension (Tiger Data BM25, "
+            "``USING bm25``) is available, installed and loaded: versions of "
+            "the extension and the loaded library, whether it is in "
+            "shared_preload_libraries (CREATE EXTENSION fails until it is, "
+            "and a restart is needed), the session's "
+            "default_text_search_config, the number of BM25 indexes, and "
+            "caveats (BM25 statistics include rows hidden by row-level "
+            "security). pg_textsearch and pg_search both register an access "
+            "method named bm25, so only one can be installed per database. "
+            "Returns an object with `installed`, `available`, `version`, "
+            "`library_version`, `preloaded`, `default_text_search_config`, "
+            "`index_count`, and `notes` (what is missing, if anything).",
+            "get_textsearch_status()",
+        ),
+    )
+    async def get_textsearch_status(ctx: _Ctx, database: _DatabaseArg = None) -> pg_textsearch.TextSearchStatus:
+        return await pg_textsearch.get_textsearch_status(_driver(ctx, database))
+
+    @server.tool(
+        name="list_textsearch_indexes",
+        description=_with_example(
+            "List every pg_textsearch BM25 index with its text_config, k1, b, "
+            "size, partial-index flag and full definition (the definition is "
+            "the only place an expression or WHERE predicate is visible). "
+            "Returns an empty list when the extension is not installed; "
+            "otherwise a list of objects with `table_schema`, `index`, "
+            "`table`, `columns`, `text_config`, `k1`, `b`, `size_bytes`, "
+            "`is_partial`, `definition`, and `index_options` (every reloption).",
+            "list_textsearch_indexes()",
+        ),
+    )
+    async def list_textsearch_indexes(
+        ctx: _Ctx, database: _DatabaseArg = None
+    ) -> list[pg_textsearch.TextSearchIndexInfo]:
+        return await pg_textsearch.list_textsearch_indexes(_driver(ctx, database))
+
+    @server.tool(
+        name="get_textsearch_index_metadata",
+        description=_with_example(
+            "Fetch one pg_textsearch BM25 index (schema.index). Raises when "
+            "the extension is not installed or no bm25 index has that name. "
+            "Returns an object with `table_schema`, `index`, `table`, "
+            "`columns`, `text_config`, `k1`, `b`, `size_bytes`, `is_partial`, "
+            "`definition`, and `index_options` (every reloption).",
+            "get_textsearch_index_metadata(schema='public', index='docs_bm25')",
+        ),
+    )
+    async def get_textsearch_index_metadata(
+        ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
+    ) -> pg_textsearch.TextSearchIndexInfo:
+        return await pg_textsearch.get_textsearch_index_metadata(_driver(ctx, database), schema, index)
+
+    @server.tool(
+        name="get_textsearch_index_stats",
+        description=_with_example(
+            "Corpus and storage statistics for one pg_textsearch BM25 index "
+            "(schema.index), from bm25_summarize_index, bm25_level_counts and "
+            "bm25_needs_compaction: document count, average document length, "
+            "k1/b, on-disk size, the segment count per compaction level, and "
+            "whether compaction is due. The full upstream summary text is kept "
+            "in ``summary``. Statistics cover the whole index, including rows "
+            "that row-level security hides from the caller. Read-only. "
+            "Returns an object with `table_schema`, `index`, `total_docs`, "
+            "`avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, "
+            "`needs_compaction`, and `summary`.",
+            "get_textsearch_index_stats(schema='public', index='docs_bm25')",
+        ),
+    )
+    async def get_textsearch_index_stats(
+        ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
+    ) -> pg_textsearch.TextSearchIndexStats:
+        return await pg_textsearch.get_textsearch_index_stats(_driver(ctx, database), schema, index)
+
+    @server.tool(
+        name="textsearch_run",
+        description=_with_example(
+            "Rank rows with pg_textsearch BM25: ORDER BY column <@> "
+            "to_bm25query(query, index), optionally filtered by a tsquery "
+            "(WHERE column @@ <tsquery_mode>(...)). ``query`` is the BM25 "
+            "ranking text; ``tsquery`` is the boolean filter — pass the same "
+            "text for both to state one query that filters and ranks. "
+            "``tsquery_mode`` is to_tsquery (default), plainto_tsquery, "
+            "phraseto_tsquery or websearch_to_tsquery. The filter's text "
+            "search config defaults to the index's own text_config (the "
+            "planner only uses the index for the filter when they match); "
+            "``text_config`` overrides it. Zero-score and NULL rows are "
+            "dropped. ``table`` and ``column`` must be the ones the index "
+            "covers. ``columns`` chooses which "
+            "columns each hit returns (default: the indexed column); ``limit`` "
+            "is 1..1000. Read-only; every value is a bound parameter. "
+            "Returns an object with `index`, `query`, `effective_tsquery` "
+            "(the parsed filter, for repeatable searches), `text_config` (the "
+            "config used), `limit`, `hits` (each `score`, larger is "
+            "better, and `row`), and `warnings` (for example when the session's "
+            "default_text_search_config differs from the filter's).",
+            "textsearch_run(schema='public', table='docs', column='body', index='docs_bm25', "
+            "query='neonatal jaundice', tsquery='jaundice & neonatal', limit=10)",
+        ),
+    )
+    async def textsearch_run(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        index: str,
+        query: str,
+        tsquery: str | None = None,
+        tsquery_mode: str = "to_tsquery",
+        text_config: str | None = None,
+        columns: list[str] | None = None,
+        limit: int = 10,
+        database: _DatabaseArg = None,
+    ) -> pg_textsearch.TextSearchResult:
+        return await pg_textsearch.textsearch_run(
+            _driver(ctx, database),
+            schema=schema,
+            table=table,
+            column=column,
+            index=index,
+            query=query,
+            tsquery=tsquery,
+            tsquery_mode=tsquery_mode,
+            text_config=text_config,
+            columns=columns,
+            limit=limit,
+        )
+
+
+def _register_pg_textsearch_writes(server: MCPServer[AppContext]) -> None:
+    @server.tool(
+        name="maintain_textsearch_index",
+        description=_with_example(
+            "Run a pg_textsearch maintenance function on a BM25 index "
+            "(schema.index) of the primary database. ``action`` is 'compact' "
+            "(bm25_compact), 'merge' (bm25_force_merge) or 'spill' "
+            "(bm25_spill_index: flush the in-memory memtable to a segment). A "
+            "pre-flight confirms the relation really is a bm25 index. Check "
+            "get_textsearch_index_stats first (``needs_compaction``). Writes "
+            "index pages. "
+            "Returns an object with `table_schema`, `index`, `action`, `function`, "
+            "`level_counts_before`, `level_counts_after` (best-effort), and `result`.",
+            "maintain_textsearch_index(schema='public', index='docs_bm25', action='compact')",
+        ),
+    )
+    async def maintain_textsearch_index(
+        ctx: _Ctx, schema: str, index: str, action: str
+    ) -> pg_textsearch.MaintainTextSearchIndexResult:
+        result = await pg_textsearch.maintain_textsearch_index(
+            ctx.request_context.lifespan_context.database.driver(), schema=schema, index=index, action=action
+        )
+        await ctx.request_context.lifespan_context.cache.clear()
+        return result
+
+
+def _register_pg_textsearch_ddl(server: MCPServer[AppContext]) -> None:
+    @server.tool(
+        name="create_textsearch_index",
+        description=_with_example(
+            "Build CREATE INDEX [CONCURRENTLY] … USING bm25 over one column "
+            "for pg_textsearch and run it on autocommit (CONCURRENTLY cannot "
+            "run inside a transaction). ``text_config`` is required by the "
+            "extension (for example 'english'); optional ``k1`` (0.1..10, "
+            "default 1.2) and ``b`` (0..1, default 0.75) go in the WITH "
+            "clause. One column only (multi-column bm25 indexes are not "
+            "supported); expression and partial indexes are not built here — "
+            "use run_ddl for those. If a concurrent build fails it can leave "
+            "an INVALID index; the error says how to drop it. The rendered "
+            "SQL is returned in ``create_sql``. Performs DDL — requires "
+            "unrestricted mode + MCPG_ALLOW_DDL, and is refused when "
+            "MCPG_DEFAULT_ROLE / MCPG_ALLOWED_ROLES is set (it runs as the "
+            "connection login); pg_textsearch installed. "
+            "Returns an object with `table_schema`, `table`, `column`, `index`, "
+            "`options`, `concurrently`, and `create_sql`.",
+            "create_textsearch_index(schema='public', table='docs', column='body', "
+            "index_name='docs_bm25', text_config='english')",
+        ),
+    )
+    async def create_textsearch_index(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        index_name: str,
+        text_config: str,
+        k1: float | None = None,
+        b: float | None = None,
+        *,
+        concurrently: bool = True,
+    ) -> pg_textsearch.CreateTextSearchIndexResult:
+        settings = ctx.request_context.lifespan_context.settings
+        pg_textsearch.require_untenanted(settings.default_role, settings.allowed_roles)
+        database = ctx.request_context.lifespan_context.database
+        result = await pg_textsearch.create_textsearch_index(
+            database,
+            schema=schema,
+            table=table,
+            column=column,
+            index=index_name,
+            text_config=text_config,
+            k1=k1,
+            b=b,
+            concurrently=concurrently,
+        )
+        await ctx.request_context.lifespan_context.cache.clear()
+        return result
+
+
 def _register_pg_search_reads(server: MCPServer[AppContext]) -> None:
     @server.tool(
         name="list_pg_search_indexes",
@@ -7052,6 +7264,7 @@ _NON_DESTRUCTIVE_WRITE_TOOLS = frozenset(
         "create_graph",
         "create_hypertable",
         "create_pg_search_index",
+        "create_textsearch_index",
         "create_property_graph",
         "create_publication",
         "create_redis_cache_server",
@@ -7069,6 +7282,7 @@ _NON_DESTRUCTIVE_WRITE_TOOLS = frozenset(
         "import_vectors",
         "seed_table_with_sample_data",
         # Maintenance: data preserved by design.
+        "maintain_textsearch_index",
         "maintain_turboquant_index",
         "reindex_pg_search_index",
         "reindex_turboquant_index",
@@ -7254,6 +7468,7 @@ def register_tools(  # noqa: C901
         _register_liveops(server)
         _register_turboquant_reads(server)
         _register_pg_search_reads(server)
+        _register_pg_textsearch_reads(server)
         _register_timescaledb_reads(server)
         timescaledb_tools.register_timescaledb_reads(server)
         _register_graphs_reads(server)
@@ -7279,6 +7494,7 @@ def register_tools(  # noqa: C901
         _register_backend_control(server)
         _register_cron_write(server)
         _register_turboquant_writes(server)
+        _register_pg_textsearch_writes(server)
         _register_rag_telemetry_write(server)
         _register_data_movement_writes(server)
         _register_pg_prewarm_writes(server)
@@ -7294,6 +7510,7 @@ def register_tools(  # noqa: C901
         _register_pg19_partitions_writes(server)
         _register_turboquant_ddl(server)
         _register_pg_search_ddl(server)
+        _register_pg_textsearch_ddl(server)
         _register_rag_telemetry_ddl(server)
         _register_timescaledb_writes(server)
         timescaledb_tools.register_timescaledb_ddl(server)

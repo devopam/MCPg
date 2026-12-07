@@ -45,6 +45,7 @@ ENABLEABLE_EXTENSIONS = frozenset(
         "pg_walinspect",
         "pg_turboquant",
         "pg_search",
+        "pg_textsearch",
     }
 )
 

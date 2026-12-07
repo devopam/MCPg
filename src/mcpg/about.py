@@ -142,10 +142,13 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         id="text_search",
         name="Text and geospatial search",
-        summary=("BM25 (pg_search), full-text tsvector, fuzzy / trigram, and PostGIS-style geo search."),
+        summary=("BM25 (pg_search, pg_textsearch), full-text tsvector, fuzzy / trigram, and PostGIS-style geo search."),
         detail=(
-            "`pg_search_*` exposes the BM25 surface (create indexes, run queries, "
-            "do more-like-this). `full_text_search` is the classic tsvector path; "
+            "`pg_search_*` exposes the ParadeDB BM25 surface (create indexes, run "
+            "queries, do more-like-this); `textsearch_run`, `list_textsearch_indexes`, "
+            "`get_textsearch_status` and `create_textsearch_index` cover Tiger Data's "
+            "pg_textsearch (only one of the two can be installed per database). "
+            "`full_text_search` is the classic tsvector path; "
             "`fuzzy_search` covers trigram / Levenshtein; `geo_search` covers "
             "spatial proximity. For combined BM25 + vector retrieval see "
             "`hybrid_bm25_vector_search` in the vector_search bucket."
@@ -156,6 +159,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "geo_search",
             "pg_search_run",
             "pg_search_more_like_this",
+            "textsearch_run",
         ),
     ),
     Capability(
@@ -570,6 +574,7 @@ _TOOL_TO_BUCKET_OVERRIDES: dict[str, str] = {
     # list_turboquant_indexes / list_pg_search_indexes are search-bucket.
     "list_turboquant_indexes": "vector_search",
     "list_pg_search_indexes": "text_search",
+    "list_textsearch_indexes": "text_search",
     # list_replicas is operational read-replica visibility.
     "list_replicas": "operations_and_health",
     # list_graphs is graph_operations.
@@ -808,6 +813,7 @@ _TOOL_TO_BUCKET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         # Text search.
         (r"^(full_text_|fuzzy_|geo_|pg_search_)", "text_search"),
         (r"^create_pg_search_index", "text_search"),
+        (r"^(create_textsearch_index|maintain_textsearch_index|get_textsearch_|textsearch_run)", "text_search"),
         (r"^reindex_pg_search_index", "text_search"),
         (r"^get_pg_search_index_metadata", "text_search"),
         (r"^recommend_pg_search", "text_search"),

@@ -6,7 +6,7 @@ surface, not the full catalogue — the exhaustive per-tool reference is
 in [`tools.md`](tools.md), and task-oriented recipes live in
 [`cookbook.md`](cookbook.md).
 
-**281 tools** across 19 capability areas as of trunk (279 without the
+**288 tools** across 19 capability areas as of trunk (286 without the
 opt-in `MCPG_DYNAMIC_SESSION_INTENT` flag). Each line shows
 the tool name + how its parameters land (required first, common
 defaults after). Capability gates are noted in section titles where

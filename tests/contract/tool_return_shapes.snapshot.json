@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 256
+    "tool_count": 263
   },
   "tools": {
     "add_compression_policy": {
@@ -373,6 +373,19 @@
     },
     "create_subscription": {
       "kind": "opaque"
+    },
+    "create_textsearch_index": {
+      "dataclass": "CreateTextSearchIndexResult",
+      "fields": [
+        "column",
+        "concurrently",
+        "create_sql",
+        "index",
+        "options",
+        "table",
+        "table_schema"
+      ],
+      "kind": "scalar"
     },
     "create_turboquant_index": {
       "dataclass": "CreateIndexResult",
@@ -910,6 +923,53 @@
         "found",
         "object_name",
         "object_type"
+      ],
+      "kind": "scalar"
+    },
+    "get_textsearch_index_metadata": {
+      "dataclass": "TextSearchIndexInfo",
+      "fields": [
+        "b",
+        "columns",
+        "definition",
+        "index",
+        "index_options",
+        "is_partial",
+        "k1",
+        "size_bytes",
+        "table",
+        "table_schema",
+        "text_config"
+      ],
+      "kind": "scalar"
+    },
+    "get_textsearch_index_stats": {
+      "dataclass": "TextSearchIndexStats",
+      "fields": [
+        "avg_doc_len",
+        "b",
+        "index",
+        "k1",
+        "level_counts",
+        "needs_compaction",
+        "size_bytes",
+        "summary",
+        "table_schema",
+        "total_docs"
+      ],
+      "kind": "scalar"
+    },
+    "get_textsearch_status": {
+      "dataclass": "TextSearchStatus",
+      "fields": [
+        "available",
+        "default_text_search_config",
+        "index_count",
+        "installed",
+        "library_version",
+        "notes",
+        "preloaded",
+        "version"
       ],
       "kind": "scalar"
     },
@@ -1453,6 +1513,23 @@
       ],
       "kind": "list"
     },
+    "list_textsearch_indexes": {
+      "dataclass": "TextSearchIndexInfo",
+      "fields": [
+        "b",
+        "columns",
+        "definition",
+        "index",
+        "index_options",
+        "is_partial",
+        "k1",
+        "size_bytes",
+        "table",
+        "table_schema",
+        "text_config"
+      ],
+      "kind": "list"
+    },
     "list_triggers": {
       "dataclass": "TriggerInfo",
       "fields": [
@@ -1515,6 +1592,19 @@
       "dataclass": "LogRerankEventResult",
       "fields": [
         "event_id"
+      ],
+      "kind": "scalar"
+    },
+    "maintain_textsearch_index": {
+      "dataclass": "MaintainTextSearchIndexResult",
+      "fields": [
+        "action",
+        "function",
+        "index",
+        "level_counts_after",
+        "level_counts_before",
+        "result",
+        "table_schema"
       ],
       "kind": "scalar"
     },
@@ -2218,6 +2308,19 @@
         "sample",
         "schema",
         "table"
+      ],
+      "kind": "scalar"
+    },
+    "textsearch_run": {
+      "dataclass": "TextSearchResult",
+      "fields": [
+        "effective_tsquery",
+        "hits",
+        "index",
+        "limit",
+        "query",
+        "text_config",
+        "warnings"
       ],
       "kind": "scalar"
     },

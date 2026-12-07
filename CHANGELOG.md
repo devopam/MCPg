@@ -15,6 +15,23 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **pg_textsearch (Tiger Data BM25) support** (GH #382). Seven tools: `get_textsearch_status`,
+  `list_textsearch_indexes`, `get_textsearch_index_metadata`, `get_textsearch_index_stats`, `textsearch_run`
+  (BM25 ranking with an optional tsquery filter), `maintain_textsearch_index` (`compact` / `merge` / `spill`) and
+  `create_textsearch_index` (DDL, one plain column). Verified against pg_textsearch 1.6.0 on PostgreSQL 19.0; the
+  observed behaviour is written up in [docs/pg_textsearch.md](docs/pg_textsearch.md). What that testing established:
+  `CREATE EXTENSION` fails unless the library is in `shared_preload_libraries`; `text_config` is required to build an
+  index; `k1` must be 0.1 to 10 and `b` 0 to 1; multi-column indexes are unsupported; a filter's text-search config
+  must equal the index's `text_config` for the planner to use the index (so `textsearch_run` defaults to it); scores
+  are negative distances and a seq-scan plan also returns non-matches with score 0 (dropped); statistics include rows
+  hidden by row-level security; NULL documents are not indexed or counted; index names must be quoted per part
+  (a mixed-case name fails unquoted). The tools call the extension schema-qualified (a hostile `search_path` schema
+  cannot hijack `bm25_*` calls), run DDL and maintenance probes on the primary, refuse index creation when
+  `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set (it runs as the connection login), and check that the index
+  covers the given table and column. pg_textsearch and pg_search both register an access method named `bm25`, so
+  the tools check for `pg_textsearch` explicitly. `pg_textsearch` is now an enableable extension. The module is
+  `mcpg.pg_textsearch` (`mcpg.textsearch` already holds the built-in search tools).
+
 - **`MCPG_ALLOWED_FUNCTIONS`: operator-granted functions for `run_select`** (GH #380). A comma-separated list of
   `schema.name` / `schema.*` entries that the SQL-safety validator now accepts in addition to its built-in allowlist,
   so a runbook query can call a trusted user-defined function. Entries must be schema-qualified (a user function

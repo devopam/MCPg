@@ -91,6 +91,7 @@ _KNOWN_HELPER_MODULES = (
     "pg19_stats",
     "pg_prewarm",
     "pg_search",
+    "pg_textsearch",
     "pgq",
     "query",
     "pitr",
