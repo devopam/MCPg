@@ -16,6 +16,8 @@ adversarial suite + the differential parity test.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from pglast.ast import (
     A_ArrayExpr,
@@ -108,6 +110,50 @@ ALLOWED_STMT_TYPES: set[type] = {
     # UnlistenStmt,  # UNLISTEN (notification system)
     # VariableSetStmt,  # SET (for session variables - will be validated)
 }
+
+
+@dataclass(frozen=True)
+class OperatorFunctionPolicy:
+    """Operator-granted functions on top of :data:`ALLOWED_FUNCTIONS` (GH #380).
+
+    Set once at startup from ``MCPG_ALLOWED_FUNCTIONS``. Only *schema-qualified*
+    calls match, so a user function can never shadow an unqualified built-in:
+    ``exact`` holds ``schema.name`` entries, ``schemas`` holds the ``schema``
+    part of ``schema.*`` entries. Config validation already refuses system
+    schemas; :meth:`permits` re-checks so the policy is safe on its own.
+    """
+
+    exact: frozenset[str] = frozenset()
+    schemas: frozenset[str] = frozenset()
+
+    def permits(self, func_name: str) -> bool:
+        """Whether the dotted, lower-cased call name ``func_name`` is operator-granted."""
+        parts = func_name.split(".")
+        if len(parts) != 2 or not all(parts):
+            return False
+        schema = parts[0]
+        if schema.startswith("pg_") or schema == "information_schema":
+            return False
+        return func_name in self.exact or schema in self.schemas
+
+
+_operator_functions = OperatorFunctionPolicy()
+
+
+def set_operator_functions(entries: Iterable[str]) -> None:
+    """Replace the operator-granted function policy (call once at startup)."""
+    global _operator_functions
+    items = [e.strip().lower() for e in entries if e.strip()]
+    _operator_functions = OperatorFunctionPolicy(
+        exact=frozenset(e for e in items if not e.endswith(".*")),
+        schemas=frozenset(e[:-2] for e in items if e.endswith(".*")),
+    )
+
+
+def operator_functions() -> OperatorFunctionPolicy:
+    """The current operator-granted function policy (empty unless configured)."""
+    return _operator_functions
+
 
 ALLOWED_FUNCTIONS: set[str] = {
     # Aggregate functions

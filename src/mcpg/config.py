@@ -314,6 +314,11 @@ class Settings:
     # Appended at the end of the dataclass so existing positional callers
     # of ``Settings(...)`` keep their argument indexes stable.
     pool_check_connections: bool = True
+    # Extra functions ``run_select`` may call, beyond the built-in allowlist
+    # (``MCPG_ALLOWED_FUNCTIONS``, GH #380). Each entry is ``schema.name`` or
+    # ``schema.*``, lower-cased; unqualified names are rejected at load time so a
+    # user function can never shadow a built-in. Empty by default.
+    allowed_functions: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         # Never let credentials reach logs or tracebacks.
@@ -349,6 +354,7 @@ class Settings:
             f"rag_telemetry_rls={self.rag_telemetry_rls}, "
             f"pool_min_size={self.pool_min_size}, pool_max_size={self.pool_max_size}, "
             f"pool_check_connections={self.pool_check_connections}, "
+            f"allowed_functions={self.allowed_functions!r}, "
             f"http_auth_token={http_auth_token_repr!r}, "
             f"auth_mode={self.auth_mode!r}, "
             f"oidc_issuer={self.oidc_issuer!r}, "
@@ -488,6 +494,37 @@ def _parse_bool(var: str, raw: str) -> bool:
     if value in _FALSE_VALUES:
         return False
     raise ConfigError(f"{var} must be a boolean (got {raw!r})")
+
+
+_FUNCTION_ENTRY = re.compile(r"^([a-z_][a-z0-9_$]*)\.([a-z_][a-z0-9_$]*|\*)$")
+# Schemas whose functions are never grantable through MCPG_ALLOWED_FUNCTIONS:
+# the system catalogs hold the dangerous built-ins (pg_read_file, lo_import,
+# pg_terminate_backend, ...). Anything starting ``pg_`` covers pg_catalog,
+# pg_temp and pg_toast.
+_FORBIDDEN_FUNCTION_SCHEMAS = frozenset({"information_schema"})
+
+
+def _parse_allowed_functions(var: str, raw: str) -> tuple[str, ...]:
+    """Parse ``MCPG_ALLOWED_FUNCTIONS``: comma-separated ``schema.name`` / ``schema.*``."""
+    entries: list[str] = []
+    for item in raw.split(","):
+        entry = item.strip().lower()
+        if not entry:
+            continue
+        match = _FUNCTION_ENTRY.match(entry)
+        if match is None:
+            raise ConfigError(
+                f"{var} entry {item.strip()!r} must be a schema-qualified function name "
+                f"('schema.name') or a whole schema ('schema.*'); unqualified names are not accepted"
+            )
+        schema = match.group(1)
+        if schema.startswith("pg_") or schema in _FORBIDDEN_FUNCTION_SCHEMAS:
+            raise ConfigError(f"{var} entry {item.strip()!r} names a system schema, which cannot be allow-listed")
+        if entry not in entries:
+            entries.append(entry)
+    if not entries:
+        raise ConfigError(f"{var} must not be blank when set")
+    return tuple(entries)
 
 
 def _parse_port(var: str, raw: str) -> int:
@@ -731,6 +768,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:  # noqa: C9
     pool_check_connections = True
     if (raw := env.get("MCPG_POOL_CHECK_CONNECTIONS")) is not None:
         pool_check_connections = _parse_bool("MCPG_POOL_CHECK_CONNECTIONS", raw)
+
+    allowed_functions: tuple[str, ...] = ()
+    if (raw := env.get("MCPG_ALLOWED_FUNCTIONS")) is not None:
+        allowed_functions = _parse_allowed_functions("MCPG_ALLOWED_FUNCTIONS", raw)
 
     http_auth_token: str | None = None
     if (raw := secrets.get("MCPG_HTTP_AUTH_TOKEN")) is not None:
@@ -1342,6 +1383,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:  # noqa: C9
         pool_min_size=pool_min_size,
         pool_max_size=pool_max_size,
         pool_check_connections=pool_check_connections,
+        allowed_functions=allowed_functions,
         http_auth_token=http_auth_token,
         http_allow_unauthenticated=http_allow_unauthenticated,
         auth_mode=auth_mode,

@@ -43,6 +43,7 @@ from mcpg.sql.allowlist import (
     ALLOWED_STMT_TYPES,
     LIKE_PATTERN,
     PG_CATALOG_PATTERN,
+    operator_functions,
 )
 from mcpg.sql.driver import SqlDriver
 
@@ -105,8 +106,13 @@ class SafeSqlDriver(SqlDriver):
             func_name = ".".join([str(n.sval) for n in node.funcname]).lower() if node.funcname else ""
             match = self.PG_CATALOG_PATTERN.match(func_name)  # strip pg_catalog. prefix
             unqualified_name = match.group(1) if match else func_name
-            if unqualified_name not in self.ALLOWED_FUNCTIONS:
-                raise ValueError(f"Function {func_name} is not allowed")
+            if unqualified_name not in self.ALLOWED_FUNCTIONS and not operator_functions().permits(func_name):
+                suggestion = func_name if "." in func_name else f"schema.{func_name}"
+                raise ValueError(
+                    f"Function {func_name} is not allowed. If it is a trusted user-defined function, an operator "
+                    f"can permit it by setting MCPG_ALLOWED_FUNCTIONS={suggestion} "
+                    f"(schema-qualified; 'schema.*' allows a whole schema)."
+                )
 
         # No locking clauses on SELECT (SELECT ... FOR UPDATE etc.).
         if isinstance(node, SelectStmt) and getattr(node, "lockingClause", None):
