@@ -5,7 +5,7 @@
 **Tests:** 3428 passed, 3 skipped (`tests/unit` + `tests/contract`); `ruff check`, `ruff format --check` and `mypy src/mcpg` clean; `bandit`, `pip-audit` and `uv audit` report nothing. The new extension suites also pass against real pg_textsearch 1.6.0 and pg_turbovec 2.16.4 on PostgreSQL 19.0 (they skip where the extension is absent, as in CI). CI on the merged changes passed on PG 14–19, WarehousePG and TimescaleDB.
 **Runtime:** Python 3.12–3.14 (`requires-python >=3.12`)
 
-A **0.8.4 → 0.8.5** release. No tool was removed or renamed and no existing default changed: every new setting is opt-in or preserves the previous behaviour. It adds two extension surfaces, verified against the real extensions rather than their READMEs.
+A **0.8.4 → 0.8.5** release. No tool was removed or renamed. One default does change behaviour: `MCPG_POOL_CHECK_CONNECTIONS` defaults to `true`, which adds one lightweight round-trip when a connection is taken from the pool (set it to `false` to skip it). Every other new setting is opt-in or preserves the previous behaviour. It adds two extension surfaces, verified against the real extensions rather than their READMEs.
 
 ## Highlights
 
@@ -22,6 +22,7 @@ Both extensions behaved differently from what their issues and READMEs suggested
 - pg_turbovec indexes only vectors whose dimensionality is a **multiple of 8**, and the first query on each new connection is slow (the index is materialised into a backend-local cache).
 - pg_textsearch cannot be created unless it is in **`shared_preload_libraries`**; `text_config` is required; a filter's text-search config must equal the index's `text_config` for the planner to use the index (`textsearch_run` defaults to it); BM25 statistics include rows hidden by row-level security.
 - pg_textsearch and pg_search both register an access method named `bm25`, so only one can be installed per database.
+- `get_textsearch_index_stats` and `get_turbovec_index_health` report whole-index figures from the extension, which include rows a tenant role cannot see under row-level security. Treat them as operator tools in multi-tenant deployments.
 - Index creation for both is **refused when `MCPG_DEFAULT_ROLE` / `MCPG_ALLOWED_ROLES` is set**, because it runs as the connection login.
 
 ## Security
