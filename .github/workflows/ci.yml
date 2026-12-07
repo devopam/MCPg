@@ -118,11 +118,11 @@ jobs:
       # exactly. Required by the Phase-24 subprocess integration tests
       # (mcpg.shell + dump_database); harmless for the older versions.
       - name: Install PostgreSQL ${{ matrix.postgres }} client tools
-        # WarehousePG is wire-compatible with libpq, so the default
-        # runner-shipped psql works. We don't try to install a custom
-        # `postgresql-client-warehousepg` package — it doesn't exist on
-        # pgdg and the existing client is what mcpg.shell expects.
-        if: matrix.postgres != 'warehousepg-latest'
+        # WarehousePG is wire-compatible with libpq but has no pgdg client
+        # package. Its server is older than PG 17, so use the PG 16 client:
+        # it dumps without `SET transaction_timeout` and can read older servers.
+        env:
+          PG_CLIENT_VERSION: ${{ matrix.postgres == 'warehousepg-latest' && '16' || matrix.postgres }}
         run: |
           sudo apt-get install -y wget gnupg lsb-release ca-certificates
           wget --quiet -O- https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -143,7 +143,7 @@ jobs:
           # `Tests (PG 19)` job; this just stops the step-level webhook
           # noise. See roadmap 14.1 in docs/feature-shortlist.md.
           set +e
-          pkg="postgresql-client-${{ matrix.postgres }}"
+          pkg="postgresql-client-${PG_CLIENT_VERSION}"
           apt_cache_out=$(apt-cache show "$pkg" 2>&1)
           apt_cache_rc=$?
           set -e
@@ -155,6 +155,26 @@ jobs:
             echo "::error::apt-cache show $pkg failed with an unexpected error (likely a transient network / mirror issue, not a package-availability one):"
             printf '%s\n' "$apt_cache_out" >&2
             exit "$apt_cache_rc"
+          fi
+      # `/usr/bin/pg_dump` is a pg_wrapper that selects the NEWEST installed
+      # client, not the one just installed. A PG 17+ pg_dump emits
+      # `SET transaction_timeout`, which older servers reject on restore. Put
+      # the matching version's real binaries first on PATH so the tests use a
+      # client that matches the server.
+      - name: Prefer the matching PostgreSQL client on PATH
+        env:
+          PG_CLIENT_VERSION: ${{ matrix.postgres == 'warehousepg-latest' && '16' || matrix.postgres }}
+          PG_MATRIX: ${{ matrix.postgres }}
+        run: |
+          bindir="/usr/lib/postgresql/${PG_CLIENT_VERSION}/bin"
+          if [ -x "$bindir/pg_dump" ]; then
+            echo "$bindir" >> "$GITHUB_PATH"
+          elif [ "$PG_MATRIX" = "19" ]; then
+            # PG 19 client packages can be absent during the beta window.
+            echo "::warning::$bindir/pg_dump not found — using the default client."
+          else
+            echo "::error::$bindir/pg_dump not found after client install."
+            exit 1
           fi
       # A custom image (pgvector + PostGIS) so the integration suite can test
       # vector and geospatial features against a real database. It is built
