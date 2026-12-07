@@ -1345,4 +1345,4 @@ async def test_health_is_refused_for_an_oidc_tenant_but_allowed_on_a_secondary()
         )
 
     assert refused.is_error and "MCPG_OIDC_ROLE_CLAIM" in str(refused.content)
-    assert secondary.is_error  # "primary" is still the primary; the gate applies to it too
+    assert "is disabled" in str(secondary.content)  # "primary" is still the primary; the gate applies to it too

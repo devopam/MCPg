@@ -142,6 +142,11 @@ class FakeDatabase:
     async def close(self) -> None:
         self.is_connected = False
 
+    secondary_ids: frozenset[str] = frozenset()
+
+    def is_secondary(self, database_id: str | None) -> bool:
+        return database_id is not None and database_id in self.secondary_ids
+
     def driver(self, database_id: str | None = None) -> FakeDriver:
         # ``database_id`` mirrors the real ``Database.driver`` signature
         # (multi-database selector, roadmap 13.1). The fake ignores it and

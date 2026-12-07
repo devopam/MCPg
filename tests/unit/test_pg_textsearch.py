@@ -1185,13 +1185,19 @@ async def test_stats_tool_gate_applies_only_to_the_primary(monkeypatch: pytest.M
     called = AsyncMock(side_effect=TextSearchError("reached the stats code"))
     monkeypatch.setattr("mcpg.pg_textsearch.get_textsearch_index_stats", called)
     tenant = load_settings({"MCPG_DATABASE_URL": "postgresql://u:p@localhost/db", "MCPG_DEFAULT_ROLE": "tenant_a"})
-    server = create_server(tenant, database=FakeDatabase(FakeRoutingDriver({})))  # type: ignore[arg-type]
+    fake = FakeDatabase(FakeRoutingDriver({}))
+    fake.secondary_ids = frozenset({"analytics"})
+    server = create_server(tenant, database=fake)  # type: ignore[arg-type]
     async with create_connected_server_and_client_session(server) as client:
         primary = await client.call_tool("get_textsearch_index_stats", {"schema": "public", "index": "i"})
+        # The primary also answers to its real database name; that alias must not slip past the gate.
+        alias = await client.call_tool(
+            "get_textsearch_index_stats", {"schema": "public", "index": "i", "database": "mydb"}
+        )
         secondary = await client.call_tool(
             "get_textsearch_index_stats", {"schema": "public", "index": "i", "database": "analytics"}
         )
 
-    assert "is disabled" in str(primary.content)
+    assert "is disabled" in str(primary.content) and "is disabled" in str(alias.content)
     called.assert_awaited_once()  # only the secondary call got past the gate
     assert "reached the stats code" in str(secondary.content)

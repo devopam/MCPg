@@ -4256,7 +4256,9 @@ def _register_pg_textsearch_reads(server: MCPServer[AppContext]) -> None:
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_textsearch.TextSearchIndexStats:
         settings = ctx.request_context.lifespan_context.settings
-        if database in (None, "primary"):  # a secondary's driver applies no tenant roles
+        if not ctx.request_context.lifespan_context.database.is_secondary(
+            database
+        ):  # a secondary applies no tenant roles
             pg_textsearch.require_untenanted(
                 settings.default_role,
                 settings.allowed_roles,
@@ -4538,7 +4540,9 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
         ctx: _Ctx, schema: str, index: str, database: _DatabaseArg = None
     ) -> pg_turbovec.TurboVecIndexHealth:
         settings = ctx.request_context.lifespan_context.settings
-        if database in (None, "primary"):  # a secondary's driver applies no tenant roles
+        if not ctx.request_context.lifespan_context.database.is_secondary(
+            database
+        ):  # a secondary applies no tenant roles
             pg_turbovec.require_untenanted(
                 settings.default_role,
                 settings.allowed_roles,
