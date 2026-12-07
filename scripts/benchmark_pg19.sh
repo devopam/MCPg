@@ -3,7 +3,7 @@
 #
 # Sibling of `scripts/smoke_test_pg19.sh` — same launcher pattern,
 # different payload. Runs `scripts/benchmark_pg19.py` against a fresh
-# PG 19 Beta container and emits actual timings + sizes for:
+# PG 19 container (shared CI image, PG_MAJOR=19) and emits actual timings + sizes for:
 #
 #   - skip-scan vs dedicated single-column index
 #   - REPACK CONCURRENTLY vs VACUUM FULL
@@ -63,9 +63,9 @@ trap cleanup_on_exit EXIT
 
 down  # idempotent
 
-echo ">>> Building ${IMAGE} from .github/ci-postgres-pg19.Dockerfile"
+echo ">>> Building ${IMAGE} from .github/ci-postgres.Dockerfile (PG_MAJOR=19)"
 docker build \
-  -f .github/ci-postgres-pg19.Dockerfile \
+  -f .github/ci-postgres.Dockerfile   --build-arg PG_MAJOR=19 \
   -t "${IMAGE}" .
 
 echo ">>> Starting ${CONTAINER} on port ${PORT}"

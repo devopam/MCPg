@@ -1,6 +1,6 @@
 """Live smoke test of every Phase 3 PG 19 tool against a real PG 19 server.
 
-Driven by ``scripts/smoke_test_pg19.sh``, which spins up a PG 19 Beta
+Driven by ``scripts/smoke_test_pg19.sh``, which spins up a PG 19
 container and points ``MCPG_TEST_DATABASE_URL`` at it. This script
 walks each Phase 3 tool's status probe + (where safely possible) one
 representative write, and prints what the tool returned.

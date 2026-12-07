@@ -77,8 +77,7 @@ graph queries, data movement, live ops, and more.
   audit event with credential-redacted arguments.
 - **Test-driven, multi-version.** 2,500+ unit tests plus an integration
   suite that runs against a real PostgreSQL container in CI — matrix
-  covers PG **14, 15, 16, 17, 18** on every push, plus PG **19 (beta)**
-  as an experimental (non-blocking) entry tracked under issue #120.
+  covers PG **14, 15, 16, 17, 18, 19** on every push (issue #120).
 
 ---
 
