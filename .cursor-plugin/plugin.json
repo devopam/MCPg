@@ -1,6 +1,6 @@
 {
   "name": "mcpg",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "description": "Production-grade PostgreSQL MCP server: query, tune, and operate Postgres \u2014 read-only by default.",
   "author": {
     "name": "Devopam Mittra",
