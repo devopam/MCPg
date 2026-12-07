@@ -156,6 +156,20 @@ jobs:
             printf '%s\n' "$apt_cache_out" >&2
             exit "$apt_cache_rc"
           fi
+      # `/usr/bin/pg_dump` is a pg_wrapper that selects the NEWEST installed
+      # client (the runner image ships PG 18), not the one just installed. A
+      # PG 17+ pg_dump emits `SET transaction_timeout`, which PG 14-16 servers
+      # reject on restore. Put the matching version's real binaries first on
+      # PATH so the tests use a client that matches the server.
+      - name: Prefer the matching PostgreSQL client on PATH
+        if: matrix.postgres != 'warehousepg-latest'
+        run: |
+          bindir="/usr/lib/postgresql/${{ matrix.postgres }}/bin"
+          if [ -x "$bindir/pg_dump" ]; then
+            echo "$bindir" >> "$GITHUB_PATH"
+          else
+            echo "::warning::$bindir/pg_dump not found — using the default client."
+          fi
       # A custom image (pgvector + PostGIS) so the integration suite can test
       # vector and geospatial features against a real database. It is built
       # and run as a step because GitHub `services:` cannot build images.
