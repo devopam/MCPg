@@ -14,11 +14,10 @@
 #
 # Scanner contract: the repository checkout must live at /src, and the build
 # must succeed.
-FROM python:3.14-slim-bookworm
-
-# uv is MCPg's package manager / lockfile resolver. Installed via pip to stay
-# version-robust (no pinned external image tag to go stale).
-RUN pip install --no-cache-dir uv
+# uv is MCPg's package manager / lockfile resolver. This is the same digest-pinned
+# uv + Python 3.14 image the product Dockerfile builds from (kept current by
+# Dependabot), so the base image and uv are both pinned by digest.
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1
 
 # git for the agent; build-essential covers the rare transitive sdist that
 # needs a C extension at install time (psycopg[binary], pglast, cryptography
