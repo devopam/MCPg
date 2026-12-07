@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   transparently. Set `MCPG_POOL_CHECK_CONNECTIONS=false` to disable the extra round-trip.
   Requires `psycopg-pool>=3.3.2`: 3.3.1 swallows task cancellation raised during the check.
 
+### Changed
+
+- **`pglast` 8.5 → 8.9** (pinned). The SQL-safety kernel only parses and walks the AST, so the
+  upstream printer fixes do not change its decisions; the kernel adversarial and fuzz suites pass unchanged.
+
 ### Fixed
 
 - **CI uses a matching PostgreSQL client.** The PG 14–16 and WarehousePG integration jobs now put the matching

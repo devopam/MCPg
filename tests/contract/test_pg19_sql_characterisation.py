@@ -26,7 +26,7 @@ older versions.
 
 PG 19 grammar additions — ``REPACK``, ``MERGE PARTITIONS``,
 ``SPLIT PARTITION``, ``WAIT FOR LSN``, ``GRAPH_TABLE`` — are not in
-pglast 7.x's parser source yet (it ships libpg_query for PG 17).
+pglast 8.x's parser source yet (it ships libpg_query for PG 18).
 Those land in :data:`_PARSE_FAIL_CATALOGUE` with the exact token that
 pglast trips on; when pglast picks up PG 19's grammar these tests
 will start failing because parses will *succeed* — that's the signal
@@ -104,7 +104,7 @@ _PARSE_OK_CATALOGUE: list[tuple[str, str]] = [
 # Catalogue 2 — SQL strings that MUST NOT parse on the pinned pglast.
 # ---------------------------------------------------------------------------
 #
-# pglast 7.x bundles libpg_query for PostgreSQL 17. PG 19's
+# pglast 8.x bundles libpg_query for PostgreSQL 18. PG 19's
 # new grammar (REPACK, MERGE PARTITIONS, SPLIT PARTITION, WAIT FOR LSN,
 # GRAPH_TABLE) trips a parse error at the new keyword. When pglast picks
 # up PG 19's parser source, these tests will fail because parses will
@@ -170,7 +170,7 @@ def test_pg_le_17_compatible_sql_parses_via_pglast(label: str, sql: str) -> None
     ids=[label for label, _, _ in _PARSE_FAIL_CATALOGUE],
 )
 def test_pg19_only_grammar_fails_on_pinned_pglast(label: str, sql: str, expected_token: str) -> None:
-    """PG 19-only grammar must trip the expected token on pglast 7.x.
+    """PG 19-only grammar must trip the expected token on pglast 8.x.
 
     Once pglast picks up PG 19's parser source the parse will succeed
     and this assertion will fail — at that point move the entry into
