@@ -9,10 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **`hybrid_textsearch_vector_search`** (GH #382): Reciprocal Rank Fusion of a pg_textsearch BM25 leg and a pgvector leg,
-  with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector. Tool surface: 293 (295 with the
-  dynamic flag), default read-only 202.
+  with per-leg ranks in the result. Verified on pg_textsearch 1.6.0 with pgvector. Tool surface: 294 (296 with the
+  dynamic flag), default read-only 203.
 - **`audit_database` categories for pg_textsearch and pg_turbovec** (GH #382, #381): preload state, INVALID indexes and
   indexes needing compaction (pg_textsearch); INVALID indexes (pg_turbovec). Each is omitted when the extension is absent.
+
+- **`turbovec_recall_at_k`** (GH #381): measures recall@k of a turbovec index against an exact sequential scan, with the
+  same `oversample` / `rerank_multiplier` / `search_k` / `probes` arguments, so the effect of tuning can be measured on
+  your own data. The pgvector tools `vector_search` and `vector_recall_at_k` now point to the turbovec equivalents in
+  their descriptions.
 
 ### Changed
 

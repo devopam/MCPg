@@ -24,6 +24,7 @@ from mcpg.pg_turbovec import (
     get_turbovec_status,
     list_turbovec_indexes,
     require_untenanted,
+    turbovec_recall_at_k,
     turbovec_search,
 )
 from mcpg.server import create_server
@@ -722,6 +723,7 @@ _READ_TOOLS = {
     "get_turbovec_index_metadata",
     "get_turbovec_index_health",
     "turbovec_search",
+    "turbovec_recall_at_k",
 }
 
 
@@ -1224,3 +1226,97 @@ async def test_audit_flags_an_invalid_index() -> None:
 
     assert [m.name for m in result.metrics] == ["pg_turbovec:invalid_indexes"]
     assert result.status == "WARNING" and result.score == 70
+
+
+_RECALL = {"schema": "public", "table": "items", "column": "emb", "id_column": "id", "k": 3, "sample_size": 2}
+
+
+def _recall_driver(*, ann: list[int], truth: list[int], index_rows: Any = None) -> _Driver:
+    ids = lambda xs: [{"id": x} for x in xs]  # noqa: E731
+    return _Driver(
+        handlers=[
+            _column(),
+            (_BY_TABLE, index_rows if index_rows is not None else [_index_row()]),
+            ("AS vec", [{"id": 1, "vec": "[0.5,1]"}, {"id": 2, "vec": "[1e-3,-2.5]"}]),
+            ("enable_indexscan = off", ids(truth)),
+            ("OPERATOR(", ids(ann)),
+        ]
+    )
+
+
+async def test_recall_is_the_overlap_between_the_index_and_the_exact_scan() -> None:
+    report = await turbovec_recall_at_k(_recall_driver(ann=[1, 2, 9], truth=[1, 2, 3]), **_RECALL)  # type: ignore[arg-type]
+
+    assert report.mean_recall == pytest.approx(2 / 3)
+    assert (report.k, report.sample_size, report.metric) == (3, 2, "inner_product")
+
+
+async def test_recall_applies_the_tuning_to_the_index_query_only() -> None:
+    driver = _recall_driver(ann=[1, 2, 3], truth=[1, 2, 3])
+
+    report = await turbovec_recall_at_k(
+        driver,
+        **_RECALL,
+        tuning=TurboVecTuning(oversample=20, search_k=500),  # type: ignore[arg-type]
+    )
+
+    exact = [c for c in driver.calls if "enable_indexscan = off" in c[0]]
+    ann = [c for c in driver.calls if "OPERATOR(" in c[0] and "enable_indexscan" not in c[0]]
+    assert ann and exact
+    assert all(
+        c[0].startswith("SET LOCAL turbovec.oversample = 20.0; SET LOCAL turbovec.search_k = 500; ") for c in ann
+    )
+    assert all("turbovec." not in c[0].split("SELECT")[0] for c in exact)
+    assert all(c[2] is True for c in driver.calls)  # every statement is read-only
+    assert report.settings_applied == {"oversample": "20.0", "search_k": "500"}
+    assert not any("oversample" in w for w in report.warnings)
+
+
+async def test_recall_warns_when_no_index_makes_it_trivial_and_when_oversample_is_low() -> None:
+    report = await turbovec_recall_at_k(
+        _recall_driver(ann=[1], truth=[1], index_rows=[]),
+        **_RECALL,  # type: ignore[arg-type]
+    )
+
+    assert any("exact sequential scan" in w for w in report.warnings)
+    assert any("oversample" in w for w in report.warnings)
+
+
+async def test_recall_refuses_a_sampled_vector_that_is_not_a_plain_number_list() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+    driver.handlers.insert(0, ("AS vec", [{"id": 1, "vec": "[1]'; DROP TABLE x; --"}]))
+
+    with pytest.raises(TurboVecError, match="bracketed list of numbers"):
+        await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert not any("DROP" in c[0] for c in driver.calls if "OPERATOR(" in c[0])
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"k": 0},
+        {"k": 1001},
+        {"sample_size": 0},
+        {"sample_size": 101},
+        {"sample_size": True},
+        {"metric": "hamming"},
+        {"id_column": ""},
+    ],
+)
+async def test_recall_rejects_bad_arguments_before_touching_the_database(override: dict[str, Any]) -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+
+    with pytest.raises(TurboVecError):
+        await turbovec_recall_at_k(driver, **{**_RECALL, **override})  # type: ignore[arg-type]
+
+    assert driver.calls == []
+
+
+async def test_recall_with_no_rows_reports_zero_samples() -> None:
+    driver = _recall_driver(ann=[1], truth=[1])
+    driver.handlers.insert(0, ("AS vec", []))
+
+    report = await turbovec_recall_at_k(driver, **_RECALL)  # type: ignore[arg-type]
+
+    assert (report.sample_size, report.mean_recall) == (0, 0.0)

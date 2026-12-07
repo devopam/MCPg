@@ -1400,7 +1400,8 @@ def _register_vector_tuning(server: MCPServer[AppContext]) -> None:  # noqa: C90
             "Measure recall@k of an existing pgvector index against a brute-force "
             "ground truth (function-form distance, which pgvector documents as "
             "non-indexed). Returns the mean overlap over a sample of rows from the "
-            "table. Requires the vector extension."
+            "table. Requires the vector extension. For a turbovec index use "
+            "turbovec_recall_at_k."
         ),
     )
     async def vector_recall_at_k(
@@ -3708,7 +3709,8 @@ def _register_health(server: MCPServer[AppContext]) -> None:  # noqa: C901
         description=_with_example(
             "Find the rows nearest to a query vector by pgvector distance "
             "(metric: l2, cosine, or inner_product). Reports available=false "
-            "if the pgvector extension is not installed.",
+            "if the pgvector extension is not installed. For a "
+            "turbovec.vector column use turbovec_search instead.",
             "vector_search(schema='public', table='docs', column='embedding', "
             "query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)",
         ),
@@ -4591,6 +4593,67 @@ def _register_pg_turbovec_reads(server: MCPServer[AppContext]) -> None:
             columns=columns,
             metric=metric,
             limit=limit,
+            tuning=pg_turbovec.TurboVecTuning(
+                oversample=oversample, rerank_multiplier=rerank_multiplier, search_k=search_k, probes=probes
+            ),
+            defaults=pg_turbovec.TurboVecTuning(
+                oversample=settings.turbovec_oversample,
+                rerank_multiplier=settings.turbovec_rerank_multiplier,
+                search_k=settings.turbovec_search_k,
+                probes=settings.turbovec_probes,
+            ),
+        )
+
+    @server.tool(
+        name="turbovec_recall_at_k",
+        description=_with_example(
+            "Measure recall@k of a turbovec index against an exact scan, "
+            "with the tuning you pass. Samples ``sample_size`` rows (1..100, in "
+            "``id_column`` order), uses each row's own vector as a query, runs "
+            "the top-k through the index (with ``oversample`` / "
+            "``rerank_multiplier`` / ``search_k`` / ``probes`` applied via SET "
+            "LOCAL for that statement only, falling back to the server defaults "
+            "MCPG_TURBOVEC_*) and again as an exact sequential scan with the "
+            "same operator, and reports the mean overlap. Use it to see what "
+            "the tuning buys on YOUR data: on clustered 100k x 64-d test data "
+            "the defaults recalled about 27% and oversample=20 (with "
+            "rerank_multiplier=256 on a flat index) about 97%. If no usable "
+            "index covers the column both queries are exact scans, recall is "
+            "trivially 1.0 and ``warnings`` says so. Costs 2 x sample_size "
+            "queries, one of them a full scan, so run it off-peak on big "
+            "tables. Read-only. For pgvector (not turbovec) indexes use "
+            "vector_recall_at_k. Returns an object with `table_schema`, `table`, "
+            "`column`, `metric`, `k`, `sample_size`, `mean_recall`, "
+            "`settings_applied` and `warnings`.",
+            "turbovec_recall_at_k(schema='public', table='items', column='embedding', "
+            "id_column='id', metric='cosine', k=10, sample_size=20, oversample=20)",
+        ),
+    )
+    async def turbovec_recall_at_k(
+        ctx: _Ctx,
+        schema: str,
+        table: str,
+        column: str,
+        id_column: str,
+        metric: str = "inner_product",
+        k: int = 10,
+        sample_size: int = 20,
+        oversample: float | None = None,
+        rerank_multiplier: float | None = None,
+        search_k: int | None = None,
+        probes: int | None = None,
+        database: _DatabaseArg = None,
+    ) -> pg_turbovec.TurboVecRecallReport:
+        settings = ctx.request_context.lifespan_context.settings
+        return await pg_turbovec.turbovec_recall_at_k(
+            _driver(ctx, database),
+            schema=schema,
+            table=table,
+            column=column,
+            id_column=id_column,
+            metric=metric,
+            k=k,
+            sample_size=sample_size,
             tuning=pg_turbovec.TurboVecTuning(
                 oversample=oversample, rerank_multiplier=rerank_multiplier, search_k=search_k, probes=probes
             ),

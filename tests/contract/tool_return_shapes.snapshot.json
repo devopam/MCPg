@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 270
+    "tool_count": 271
   },
   "tools": {
     "add_compression_policy": {
@@ -2478,6 +2478,21 @@
         "exact_rank"
       ],
       "kind": "list"
+    },
+    "turbovec_recall_at_k": {
+      "dataclass": "TurboVecRecallReport",
+      "fields": [
+        "column",
+        "k",
+        "mean_recall",
+        "metric",
+        "sample_size",
+        "settings_applied",
+        "table",
+        "table_schema",
+        "warnings"
+      ],
+      "kind": "scalar"
     },
     "turbovec_search": {
       "dataclass": "TurboVecSearchResult",

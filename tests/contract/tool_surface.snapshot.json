@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 295
+    "tool_count": 296
   },
   "tools": [
     {
@@ -10368,6 +10368,114 @@
       "name": "turboquant_rerank_candidates"
     },
     {
+      "description": "Measure recall@k of a turbovec index against an exact scan, with the tuning you pass. Samples ``sample_size`` rows (1..100, in ``id_column`` order), uses each row's own vector as a query, runs the top-k through the index (with ``oversample`` / ``rerank_multiplier`` / ``search_k`` / ``probes`` applied via SET LOCAL for that statement only, falling back to the server defaults MCPG_TURBOVEC_*) and again as an exact sequential scan with the same operator, and reports the mean overlap. Use it to see what the tuning buys on YOUR data: on clustered 100k x 64-d test data the defaults recalled about 27% and oversample=20 (with rerank_multiplier=256 on a flat index) about 97%. If no usable index covers the column both queries are exact scans, recall is trivially 1.0 and ``warnings`` says so. Costs 2 x sample_size queries, one of them a full scan, so run it off-peak on big tables. Read-only. For pgvector (not turbovec) indexes use vector_recall_at_k. Returns an object with `table_schema`, `table`, `column`, `metric`, `k`, `sample_size`, `mean_recall`, `settings_applied` and `warnings`.\n\nExample: `turbovec_recall_at_k(schema='public', table='items', column='embedding', id_column='id', metric='cosine', k=10, sample_size=20, oversample=20)`",
+      "inputSchema": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "id_column": {
+            "title": "Id Column",
+            "type": "string"
+          },
+          "k": {
+            "default": 10,
+            "title": "K",
+            "type": "integer"
+          },
+          "metric": {
+            "default": "inner_product",
+            "title": "Metric",
+            "type": "string"
+          },
+          "oversample": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Oversample"
+          },
+          "probes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Probes"
+          },
+          "rerank_multiplier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rerank Multiplier"
+          },
+          "sample_size": {
+            "default": 20,
+            "title": "Sample Size",
+            "type": "integer"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "search_k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search K"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "id_column"
+        ],
+        "title": "turbovec_recall_at_kArguments",
+        "type": "object"
+      },
+      "name": "turbovec_recall_at_k"
+    },
+    {
       "description": "Nearest neighbours of ``query_vector`` in a vector column, ordered by the chosen ``metric``: inner_product (operator <#>, the extension default; a NEGATIVE inner product, smaller is closer), cosine (<=>), l2 (<->) or l1 (<+>). The column is a native turbovec.vector, or a pgvector vector / halfvec column (cast through real[]). The index is used only if one exists whose operator class matches the metric; otherwise this is an exact sequential scan and ``warnings`` says so. ``columns`` lists the columns each hit returns (for example the primary key); ``limit`` is 1..1000. Rows with a NULL distance are dropped. Read-only. RECALL: at the extension's default (turbovec.oversample = 1) a search recalled only about 27% of the true top 10 on clustered 100k x 64-d data; oversample=20 (with rerank_multiplier=256 on a flat index) recalled about 97%. Pass ``oversample`` (1..100), ``rerank_multiplier`` (1..1024), ``search_k`` (1..100000) or ``probes`` (1..65536, IVF only) to set that turbovec.* setting for this one query (applied with SET LOCAL, never leaking to other calls); anything you omit falls back to the server defaults MCPG_TURBOVEC_OVERSAMPLE / _RERANK_MULTIPLIER / _SEARCH_K / _PROBES, then to the session's own value. A large search_k can be slow. Measure recall on your own data. Returns an object with `table_schema`, `table`, `column`, `metric`, `operator`, `limit`, `hits` (each `distance` and `row`), `warnings` (including when oversample is left at 1), and `settings_applied` (the turbovec.* values set for this query).\n\nExample: `turbovec_search(schema='public', table='items', column='embedding', query_vector=[0.1, 0.2, 0.3], columns=['id'], metric='cosine', limit=10, oversample=20)`",
       "inputSchema": {
         "properties": {
@@ -10675,7 +10783,7 @@
       "name": "vector_range_search"
     },
     {
-      "description": "Measure recall@k of an existing pgvector index against a brute-force ground truth (function-form distance, which pgvector documents as non-indexed). Returns the mean overlap over a sample of rows from the table. Requires the vector extension.",
+      "description": "Measure recall@k of an existing pgvector index against a brute-force ground truth (function-form distance, which pgvector documents as non-indexed). Returns the mean overlap over a sample of rows from the table. Requires the vector extension. For a turbovec index use turbovec_recall_at_k.",
       "inputSchema": {
         "properties": {
           "column": {
@@ -10735,7 +10843,7 @@
       "name": "vector_recall_at_k"
     },
     {
-      "description": "Find the rows nearest to a query vector by pgvector distance (metric: l2, cosine, or inner_product). Reports available=false if the pgvector extension is not installed.\n\nExample: `vector_search(schema='public', table='docs', column='embedding', query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)`",
+      "description": "Find the rows nearest to a query vector by pgvector distance (metric: l2, cosine, or inner_product). Reports available=false if the pgvector extension is not installed. For a turbovec.vector column use turbovec_search instead.\n\nExample: `vector_search(schema='public', table='docs', column='embedding', query_vector=[0.1, 0.2, ...], metric='cosine', limit=10)`",
       "inputSchema": {
         "properties": {
           "column": {

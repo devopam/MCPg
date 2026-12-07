@@ -37,7 +37,7 @@ plumbing:
 | `MCPG_NL2SQL_PROVIDER` / `MCPG_NL2SQL_API_KEY` / `MCPG_NL2SQL_MODEL` / `MCPG_NL2SQL_BASE_URL` / `MCPG_NL2SQL_MAX_TOKENS` | `translate_nl_to_sql` provider config — 22 built-in providers + custom (`MCPG_NL2SQL_CUSTOM_PROVIDERS`). |
 
 <!-- BEGIN generated: tool-index (python tools/generate_doc_tables.py --tools) -->
-## Tool index (295 tools)
+## Tool index (296 tools)
 
 Grouped by feature area. The **Gate** column shows the capability
 each tool needs — plain `read` tools are available in every access
@@ -66,7 +66,7 @@ need `unrestricted` **plus** the matching `MCPG_ALLOW_*` opt-in (see
 | **pg_turboquant** | read / **WRITE** / **DDL** | `list_turboquant_indexes`, `get_turboquant_index_metadata`, `get_turboquant_heap_stats`, `get_turboquant_last_scan_stats`, `recommend_turboquant_maintenance`, `turboquant_approx_candidates`, `turboquant_rerank_candidates`, `recommend_turboquant_query_knobs`, `maintain_turboquant_index`, `create_turboquant_index`, `reindex_turboquant_index` |
 | **pg_search (ParadeDB BM25)** | read / **DDL** | `list_pg_search_indexes`, `get_pg_search_index_metadata`, `recommend_pg_search_maintenance`, `pg_search_run`, `pg_search_more_like_this`, `pg_search_parse_query`, `hybrid_bm25_vector_search`, `create_pg_search_index`, `reindex_pg_search_index` |
 | **pg_textsearch (Tiger Data BM25)** | read / **WRITE** / **DDL** | `get_textsearch_status`, `list_textsearch_indexes`, `get_textsearch_index_metadata`, `get_textsearch_index_stats`, `textsearch_run`, `hybrid_textsearch_vector_search`, `maintain_textsearch_index`, `create_textsearch_index` |
-| **pg_turbovec (quantized vector index)** | read / **DDL** | `get_turbovec_status`, `list_turbovec_indexes`, `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search`, `create_turbovec_index` |
+| **pg_turbovec (quantized vector index)** | read / **DDL** | `get_turbovec_status`, `list_turbovec_indexes`, `get_turbovec_index_metadata`, `get_turbovec_index_health`, `turbovec_search`, `turbovec_recall_at_k`, `create_turbovec_index` |
 | **Apache AGE graph + Cypher** | read / **DDL** (`create_graph`, `drop_graph`) | `list_graphs`, `describe_graph`, `run_cypher`, `generate_graph_diagram`, `create_graph`, `drop_graph`, `generate_graph_projection` |
 | **SQL/PGQ property graphs** | read / **DDL** | `get_pgq_status`, `list_property_graphs`, `describe_property_graph`, `run_pgq`, `create_property_graph`, `drop_property_graph` |
 | **Redis FDW cache** | read / **DDL** | `list_redis_foreign_servers`, `describe_redis_cache_table`, `get_redis_cache_stats`, `recommend_redis_cache_targets`, `enable_redis_fdw`, `create_redis_cache_server`, `create_redis_user_mapping`, `create_redis_cache_table` |
