@@ -64,7 +64,7 @@ flowchart TD
 ---
 
 <!-- BEGIN generated: module-map (python tools/generate_doc_tables.py --modules) -->
-## Module map (111 modules)
+## Module map (112 modules)
 
 Every `mcpg.*` module and what it owns, alphabetical. The layered
 request path through these lives in the [Overview](#overview) diagram;
@@ -140,6 +140,7 @@ this table is the exhaustive index. Regenerate with
 | `mcpg.pg19_stats` | PG 19 lock + recovery analytics — `pg_stat_lock` and `pg_stat_recovery`. |
 | `mcpg.pg_prewarm` | `pg_prewarm` coverage — extension status, buffer-cache reads, advisor, autowarm. |
 | `mcpg.pg_search` | pg_search integration: full BM25 surface (phases BM-1 through BM-5). |
+| `mcpg.pg_textsearch` | pg_textsearch integration: BM25 index introspection, search, and DDL. |
 | `mcpg.pgq` | SQL/PGQ — property graph queries (PG 19 standard) coverage. |
 | `mcpg.pitr` | Point-in-time-recovery readiness advisor. |
 | `mcpg.policy` | Access-mode policy: which tool capabilities each access mode permits. |

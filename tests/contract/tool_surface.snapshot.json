@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schema_version": 1,
-    "tool_count": 281
+    "tool_count": 288
   },
   "tools": [
     {
@@ -1968,6 +1968,72 @@
         "type": "object"
       },
       "name": "create_subscription"
+    },
+    {
+      "description": "Build CREATE INDEX [CONCURRENTLY] … USING bm25 over one column for pg_textsearch and run it on autocommit (CONCURRENTLY cannot run inside a transaction). ``text_config`` is required by the extension (for example 'english'); optional ``k1`` (0.1..10, default 1.2) and ``b`` (0..1, default 0.75) go in the WITH clause. One column only (multi-column bm25 indexes are not supported); expression and partial indexes are not built here — use run_ddl for those. The rendered SQL is returned in ``create_sql``. Performs DDL — requires unrestricted mode + MCPG_ALLOW_DDL; pg_textsearch installed. Returns an object with `schema`, `table`, `column`, `index`, `options`, `concurrently`, and `create_sql`.",
+      "inputSchema": {
+        "properties": {
+          "b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "B"
+          },
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "concurrently": {
+            "default": true,
+            "title": "Concurrently",
+            "type": "boolean"
+          },
+          "index_name": {
+            "title": "Index Name",
+            "type": "string"
+          },
+          "k1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "K1"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "text_config": {
+            "title": "Text Config",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "index_name",
+          "text_config"
+        ],
+        "title": "create_textsearch_indexArguments",
+        "type": "object"
+      },
+      "name": "create_textsearch_index"
     },
     {
       "description": "Build a CREATE INDEX … USING turboquant statement under tight allowlists and run it on autocommit (CONCURRENTLY can't run inside a transaction). ``metric`` is 'cosine' | 'inner_product' | 'l2' (mapped to the matching tq_*_ops opclass). Index options ``bits`` (1..64), ``lists`` (0..1_000_000), ``transform`` (allowlist: 'hadamard'), ``normalized`` (bool) are all optional; any not supplied are omitted from the WITH clause so upstream's defaults apply. The rendered CREATE INDEX SQL is returned in ``create_sql`` for auditability. Performs DDL — requires unrestricted mode + MCPG_ALLOW_DDL; pg_turboquant installed.",
@@ -4289,6 +4355,99 @@
       "name": "get_tablespace_ddl"
     },
     {
+      "description": "Fetch one pg_textsearch BM25 index (schema.index). Raises when the extension is not installed or no bm25 index has that name. Returns an object with `schema`, `index`, `table`, `columns`, `text_config`, `k1`, `b`, `size_bytes`, `is_partial`, `definition`, and `index_options` (every reloption).",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "index"
+        ],
+        "title": "get_textsearch_index_metadataArguments",
+        "type": "object"
+      },
+      "name": "get_textsearch_index_metadata"
+    },
+    {
+      "description": "Corpus and storage statistics for one pg_textsearch BM25 index (schema.index), from bm25_summarize_index, bm25_level_counts and bm25_needs_compaction: document count, average document length, k1/b, on-disk size, the segment count per compaction level, and whether compaction is due. The full upstream summary text is kept in ``summary``. Read-only. Returns an object with `schema`, `index`, `total_docs`, `avg_doc_len`, `k1`, `b`, `size_bytes`, `level_counts`, `needs_compaction`, and `summary`.",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "index"
+        ],
+        "title": "get_textsearch_index_statsArguments",
+        "type": "object"
+      },
+      "name": "get_textsearch_index_stats"
+    },
+    {
+      "description": "Report whether the pg_textsearch extension (Tiger Data BM25, ``USING bm25``) is available, installed and loaded: versions of the extension and the loaded library, whether it is in shared_preload_libraries (CREATE EXTENSION fails until it is, and a restart is needed), the session's default_text_search_config, the number of BM25 indexes, and caveats (BM25 statistics include rows hidden by row-level security). pg_textsearch and pg_search both register an access method named bm25, so only one can be installed per database. Returns an object with `installed`, `available`, `version`, `library_version`, `preloaded`, `default_text_search_config`, `index_count`, and `notes` (what is missing, if anything).",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          }
+        },
+        "title": "get_textsearch_statusArguments",
+        "type": "object"
+      },
+      "name": "get_textsearch_status"
+    },
+    {
       "description": "Return the usage report TimescaleDB builds about this database (get_telemetry_report()): versions, relation counts and sizes, feature usage. It is generated locally from catalog data and nothing is sent by this call (the periodic upload is a separate background job governed by timescaledb.telemetry_level). Contains instance metadata such as the database UUID, so treat it as sensitive.",
       "inputSchema": {
         "properties": {
@@ -5954,6 +6113,29 @@
       "name": "list_tables"
     },
     {
+      "description": "List every pg_textsearch BM25 index with its text_config, k1, b, size, partial-index flag and full definition (the definition is the only place an expression or WHERE predicate is visible). Returns an empty list when the extension is not installed.",
+      "inputSchema": {
+        "properties": {
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          }
+        },
+        "title": "list_textsearch_indexesArguments",
+        "type": "object"
+      },
+      "name": "list_textsearch_indexes"
+    },
+    {
       "description": "List TimescaleDB background jobs (retention / compression / refresh / reorder policies and user jobs) with schedule, next start, last run status and run/failure counts. Job ids below 1000 are TimescaleDB system jobs.",
       "inputSchema": {
         "properties": {
@@ -6215,6 +6397,46 @@
         "type": "object"
       },
       "name": "log_rerank_event"
+    },
+    {
+      "description": "Run a pg_textsearch maintenance function on a BM25 index (schema.index). ``action`` is 'compact' (bm25_compact), 'merge' (bm25_force_merge) or 'spill' (bm25_spill_index: flush the in-memory memtable to a segment). A pre-flight confirms the relation really is a bm25 index. Check get_textsearch_index_stats first (``needs_compaction``). Writes index pages. Returns an object with `schema`, `index`, `action`, `function`, `level_counts_before`, `level_counts_after`, and `result`.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "index",
+          "action"
+        ],
+        "title": "maintain_textsearch_indexArguments",
+        "type": "object"
+      },
+      "name": "maintain_textsearch_index"
     },
     {
       "description": "Run tq_maintain_index on a turboquant index — lightweight merge / compaction of the physical delta tier. The wrapper pre-flights that the named index is actually a turboquant index (catalog lookup on pg_am) before invoking upstream, so the call can't be turned into a way to probe arbitrary indexes for error messages. Returns wall-clock timestamps and elapsed duration measured client-side; the PG return value of tq_maintain_index is intentionally not parsed (upstream doesn't document a return shape). Available only in unrestricted mode; requires pg_turboquant installed.",
@@ -9436,6 +9658,105 @@
         "type": "object"
       },
       "name": "test_rls_for_role"
+    },
+    {
+      "description": "Rank rows with pg_textsearch BM25: ORDER BY column <@> to_bm25query(query, index), optionally filtered by a tsquery (WHERE column @@ <tsquery_mode>(...)). ``query`` is the BM25 ranking text; ``tsquery`` is the boolean filter — pass the same text for both to state one query that filters and ranks. ``tsquery_mode`` is to_tsquery (default), plainto_tsquery, phraseto_tsquery or websearch_to_tsquery. The filter's text search config defaults to the index's own text_config (the planner only uses the index for the filter when they match); ``text_config`` overrides it. Zero-score rows are dropped. ``columns`` chooses which columns each hit returns (default: the indexed column); ``limit`` is 1..1000. Read-only; every value is a bound parameter. Returns an object with `index`, `query`, `effective_tsquery` (the parsed filter, for repeatable searches), `text_config` (the config used), `limit`, and `hits` (each `score`, larger is better, and `row`).",
+      "inputSchema": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional: a database id from list_databases, to target a configured secondary (read-only) database; omit for the primary. Database names that are not configured ids are rejected.",
+            "title": "Database"
+          },
+          "index": {
+            "title": "Index",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "text_config": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text Config"
+          },
+          "tsquery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tsquery"
+          },
+          "tsquery_mode": {
+            "default": "to_tsquery",
+            "title": "Tsquery Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "table",
+          "column",
+          "index",
+          "query"
+        ],
+        "title": "textsearch_runArguments",
+        "type": "object"
+      },
+      "name": "textsearch_run"
     },
     {
       "description": "Translate a natural-language question into a read-only PostgreSQL query against `schema`. The LLM provider (anthropic / openai / gemini / deepseek / qwen / openrouter / perplexity, plus any operator-declared custom OpenAI-compatible provider) sees a compact brief of the schema (tables, columns, foreign keys) and is instructed to return JSON with `sql` and `explanation`. When execute=true, the generated SQL goes through the SAME safety allowlist as run_select before running — writes / DDL / multi-statement input are rejected even if the model produced them. Returns the SQL, model rationale, and (when executed) rows / columns / row_count. table_filter narrows the brief to a known subset when the question is clearly scoped. `provider`, when supplied, selects which configured LLM provider to call (use this to route between the configured vendors per-call when multiple are configured); when omitted, MCPg uses the default (MCPG_NL2SQL_PROVIDER, otherwise the first available in preference order anthropic → openai → gemini → deepseek → qwen → openrouter → perplexity). Call get_server_info to see which providers are configured.\n\nExample: `translate_nl_to_sql(question='top 10 customers by revenue last month', schema='public', execute=true)`",

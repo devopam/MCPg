@@ -108,6 +108,11 @@ _TOOL_ROWS: list[tuple[str, list[str], str]] = [
     ),
     ("pg_search (ParadeDB BM25)", ["_register_pg_search_reads", "_register_pg_search_ddl"], "read / **DDL**"),
     (
+        "pg_textsearch (Tiger Data BM25)",
+        ["_register_pg_textsearch_reads", "_register_pg_textsearch_writes", "_register_pg_textsearch_ddl"],
+        "read / **DDL**",
+    ),
+    (
         "Apache AGE graph + Cypher",
         ["_register_graphs_reads", "_register_graphs_writes", "generate_graph_projection"],
         "read / **DDL** (`create_graph`, `drop_graph`)",

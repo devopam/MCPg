@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **pg_textsearch (Tiger Data BM25) support** (GH #382). Seven tools: `get_textsearch_status`,
+  `list_textsearch_indexes`, `get_textsearch_index_metadata`, `get_textsearch_index_stats`, `textsearch_run`
+  (BM25 ranking with an optional tsquery filter), `maintain_textsearch_index` (`compact` / `merge` / `spill`) and
+  `create_textsearch_index` (DDL, one plain column). Verified against pg_textsearch 1.6.0 on PostgreSQL 19.0; the
+  observed behaviour is written up in [docs/pg_textsearch.md](docs/pg_textsearch.md). What that testing established:
+  `CREATE EXTENSION` fails unless the library is in `shared_preload_libraries`; `text_config` is required to build an
+  index; `k1` must be 0.1 to 10 and `b` 0 to 1; multi-column indexes are unsupported; a filter's text-search config
+  must equal the index's `text_config` for the planner to use the index (so `textsearch_run` defaults to it); scores
+  are negative distances and a seq-scan plan also returns non-matches with score 0 (dropped); statistics include rows
+  hidden by row-level security. pg_textsearch and pg_search both register an access method named `bm25`, so the tools
+  check for `pg_textsearch` explicitly. `pg_textsearch` is now an enableable extension. The module is
+  `mcpg.pg_textsearch` (`mcpg.textsearch` already holds the built-in search tools).
+
 - **Connection-pool health check on checkout** (`MCPG_POOL_CHECK_CONNECTIONS`, default `true`).
   The pool now runs `AsyncConnectionPool.check_connection` before handing a connection to a tool call.
   A connection that died with the server (e.g. after a PostgreSQL restart) is discarded and replaced

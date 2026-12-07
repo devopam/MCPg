@@ -45,6 +45,16 @@ documented return conditions.
 5. **Existing MCP integration upstream.** ParadeDB ships their own
    MCP integration; MCPg's wrapper is incremental rather than novel.
 
+> **Update (GH #382, shipped in the next release): `pg_textsearch` is now
+> supported** (`mcpg.pg_textsearch`; tools `get_textsearch_status`,
+> `list_textsearch_indexes`, `get_textsearch_index_metadata`,
+> `textsearch_run`, `create_textsearch_index`). The reasons below were
+> overtaken: v1.6.0 (2026-11-23) supports PostgreSQL 17, 18 and 19
+> including Windows, and tsquery filtering now supports phrase operators
+> (`<->`), prefix `:*` and weights. The "return when PG 14–16 support
+> lands" condition is no longer required. The text below is the original
+> decision, kept for history.
+
 **Why `pg_textsearch` is deferred.** Strong second candidate — zero
 Rust at install, native PG full-text-config compatibility (29+
 languages including zhparser, Jieba via existing dictionaries),
