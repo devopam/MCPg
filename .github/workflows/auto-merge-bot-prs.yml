@@ -23,19 +23,20 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    # The `[bot]`-suffix username namespace is reserved for GitHub App identities
-    # (confirmed via `gh api users/dependabot%5Bbot%5D` — `type: Bot`); a human account
-    # cannot register one, so the `endsWith(github.actor, '[bot]')` clause below
-    # doesn't broaden trust beyond the three named bots in practice. Re-verify this
-    # assumption if GitHub's account-namespace rules ever change. A manual
-    # workflow_dispatch run is always allowed through: triggering it at all already
-    # requires write access to this repo, so it carries its own authorization.
+    # Gate on who CREATED the PR (`pull_request.user.login`), not on `github.actor`: the actor
+    # is only the last account to act on the PR (for example whoever pushed its head commit),
+    # so an actor check can be spoofed (zizmor: bot-conditions). The `[bot]`-suffix username
+    # namespace is reserved for GitHub App identities (confirmed via
+    # `gh api users/dependabot%5Bbot%5D` — `type: Bot`); a human account cannot register one.
+    # Only branches in this repository qualify, so a fork PR never reaches the write-scoped
+    # steps below. A manual workflow_dispatch run is always allowed through: triggering it at
+    # all already requires write access to this repo, so it carries its own authorization.
     if: |
       github.event_name == 'workflow_dispatch' ||
-      github.actor == 'dependabot[bot]' ||
-      github.actor == 'renovate[bot]' ||
-      github.actor == 'github-actions[bot]' ||
-      endsWith(github.actor, '[bot]')
+      (
+        github.repository == github.event.pull_request.head.repo.full_name &&
+        contains(fromJSON('["dependabot[bot]", "renovate[bot]", "github-actions[bot]"]'), github.event.pull_request.user.login)
+      )
 
     steps:
       # Previously this job hand-rolled a "wait for status checks, then merge"

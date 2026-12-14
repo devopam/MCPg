@@ -33,7 +33,10 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.14"
-          enable-cache: true
+          # No dependency cache in a release workflow: a cache entry written by another run
+          # must not be able to end up in the published artifacts (zizmor: cache-poisoning).
+          # This only costs a cold uv download on a tag push.
+          enable-cache: false
       - run: uv sync --locked
       - name: Sanity check — tag matches package version
         # Tag is the source of truth for the release; the version is
@@ -122,7 +125,10 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.14"
-          enable-cache: true
+          # No dependency cache in a release workflow: a cache entry written by another run
+          # must not be able to end up in the published artifacts (zizmor: cache-poisoning).
+          # This only costs a cold uv download on a tag push.
+          enable-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
@@ -233,7 +239,9 @@ jobs:
     runs-on: ubuntu-latest
     # contents: write is required to create the release and attach assets.
     # softprops/action-gh-release is a recognized packaging/release action
-    # for Scorecard Token-Permissions (code-scanning alert #92).
+    # for Scorecard Token-Permissions (code-scanning alert #92). zizmor suggests `gh release`
+    # instead (superfluous-actions, informational); that would lose the Scorecard recognition,
+    # so the finding is suppressed on the step below.
     permissions:
       contents: write
     steps:
@@ -287,7 +295,7 @@ jobs:
             in_section
           ' CHANGELOG.md > /tmp/notes.md
           [ -s /tmp/notes.md ] || echo "See CHANGELOG.md" > /tmp/notes.md
-      - name: Cut release
+      - name: Cut release # zizmor: ignore[superfluous-actions]
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: MCPg ${{ github.ref_name }}
