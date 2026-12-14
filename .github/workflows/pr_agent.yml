@@ -12,7 +12,14 @@ name: Qodo PR-Agent Reviewer
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-  issue_comment:
+  # Accepted risk (zizmor >= 1.31 flags `issue_comment` as dangerous-triggers): the comment
+  # commands are the feature, and the exposure is bounded. The `if:` below lets only the repo
+  # owner, a member or a collaborator start a run from a comment. This workflow is a single
+  # digest-pinned container step with no checkout and no `run:` script, so the workflow itself
+  # never checks out or runs PR code and never puts comment text in a shell. The token is
+  # limited to the `permissions:` block below. Revisit this if a checkout or script step is
+  # ever added.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions:
@@ -22,8 +29,13 @@ permissions:
 
 jobs:
   pr_agent_job:
+    # Dependabot-authored PRs are skipped: a Dependabot-triggered run does not see the
+    # repo's Actions secrets (separate "Dependabot secrets" store), so OPENAI_API_KEY
+    # arrives empty ("OPENAI_KEY not set"). Comment-triggered runs (a human comment)
+    # still work on them.
     if: >-
-      github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.user.login != 'dependabot[bot]') ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))

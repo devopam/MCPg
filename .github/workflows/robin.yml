@@ -11,7 +11,14 @@ name: Robin
 on:
   pull_request:
     types: [opened, reopened, ready_for_review]
-  issue_comment:
+  # Accepted risk (zizmor >= 1.31 flags `issue_comment` as dangerous-triggers): the comment
+  # commands are the feature, and the exposure is bounded. The `if:` below lets only the repo
+  # owner, a member or a collaborator start a run from a comment. This workflow is a single
+  # SHA-pinned action step with no checkout and no `run:` script, so the workflow itself
+  # never checks out or runs PR code and never puts comment text in a shell. The token is
+  # limited to the `permissions:` block below. Revisit this if a checkout or script step is
+  # ever added.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions:
@@ -21,8 +28,17 @@ permissions:
 
 jobs:
   review:
+    # Dependabot-authored PRs are not reviewed automatically: a Dependabot-triggered
+    # run does not see the repo's Actions secrets (they live in a separate "Dependabot
+    # secrets" store), so the LLM_* inputs arrive empty and Robin fails on `llm-base-url`.
+    # To review them automatically, add the LLM_* secrets under Settings > Secrets >
+    # Dependabot and drop this condition. A /review comment from the owner, a member or
+    # a collaborator still works on them.
     if: |
-      github.event_name == 'pull_request' ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.user.login != 'dependabot[bot]'
+      ) ||
       (
         github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
