@@ -12,7 +12,14 @@ name: Qodo PR-Agent Reviewer
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-  issue_comment:
+  # Accepted risk (zizmor >= 1.31 flags `issue_comment` as dangerous-triggers): the comment
+  # commands are the feature, and the exposure is bounded. The `if:` below lets only the repo
+  # owner, a member or a collaborator start a run from a comment. This workflow is a single
+  # digest-pinned container step with no checkout and no `run:` script, so the workflow itself
+  # never checks out or runs PR code and never puts comment text in a shell. The token is
+  # limited to the `permissions:` block below. Revisit this if a checkout or script step is
+  # ever added.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions:

@@ -14,7 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   Actions secrets, so the LLM credentials arrived empty (and the token is read-only, so no review could be posted
   anyway). Both workflows now skip PRs authored by `dependabot[bot]`. Comment-triggered runs (`/review`, `/robin`, …
   by the owner, a member or a collaborator) are unchanged and still work on those PRs. CI-config only; neither
-  workflow is a required check.
+  workflow is a required check. The two workflows' `issue_comment` trigger, which zizmor 1.31+ flags as
+  `dangerous-triggers`, is recorded as an accepted risk with an inline `# zizmor: ignore` and its rationale.
 
 ## [0.8.6] - 2026-12-07
 
