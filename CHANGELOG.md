@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Automated PR reviewers no longer fail on Dependabot PRs.** The Robin and Qodo PR-Agent workflows ran on every
+  Dependabot bump and failed each time (`Input required and not supplied: llm-base-url` for Robin, `OPENAI_KEY not
+  set` for Qodo): a Dependabot-triggered run reads the separate "Dependabot secrets" store rather than the repo's
+  Actions secrets, so the LLM credentials arrived empty (and the token is read-only, so no review could be posted
+  anyway). Both workflows now skip PRs authored by `dependabot[bot]`. Comment-triggered runs (`/review`, `/robin`, …
+  by the owner, a member or a collaborator) are unchanged and still work on those PRs. CI-config only; neither
+  workflow is a required check.
+
 ## [0.8.6] - 2026-12-07
 
 A follow-up to 0.8.5 that completes the pg_textsearch and pg_turbovec work (GH #381, #382). No tool was removed or
