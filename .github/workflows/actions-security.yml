@@ -14,7 +14,8 @@ on:
     branches: [main, "claude/**"]
   pull_request:
   schedule:
-    # Weekly, so newly-published zizmor rules catch drift even without a push.
+    # Weekly, so the online audits (known-vulnerable actions, impostor commits) re-run even
+    # without a push. New zizmor *rules* only arrive when the pin below is bumped.
     - cron: "27 4 * * 1"
 
 permissions:
@@ -48,7 +49,10 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uvx zizmor@1.9.0 --format sarif . > zizmor.sarif
+        # Pinned for reproducibility. Dependabot does not track `uvx` pins in a `run:` line, so
+        # bump it by hand. It stayed at 1.9.0 for months, which predates the `issue_comment`
+        # check (added in 1.31.0), so CI could not see that finding.
+        run: uvx zizmor@1.33.1 --format sarif . > zizmor.sarif
       - name: Upload zizmor SARIF
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v3
         with:

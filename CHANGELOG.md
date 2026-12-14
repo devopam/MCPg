@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **CI zizmor bumped from 1.9.0 to 1.33.1, and what the newer rules reported is fixed.** The pin predated zizmor's
+  `issue_comment` check (added in 1.31.0), so CI could not see that finding, and `uvx` pins in a `run:` line are not
+  tracked by Dependabot. The newer rules reported:
+  - `bot-conditions` (high) in `auto-merge-bot-prs.yml`: the job gated on `github.actor`, which is only the last
+    account to act on a PR and can be spoofed. It now checks the PR author against an explicit list
+    (`dependabot[bot]`, `renovate[bot]`, `github-actions[bot]`) and requires a branch in this repository. It used to
+    match any `[bot]` actor; only `dependabot[bot]` has ever opened a PR here. A Dependabot PR that a maintainer last
+    touched (for example with "Update branch") now gets auto-merge enabled too, where the actor check skipped it.
+  - `cache-poisoning` (high, low confidence) twice in `publish.yml`: `setup-uv` caching is now off in the release
+    workflow, so a cache entry written by another run cannot end up in the published artifacts.
+  - `superfluous-actions` (informational): `softprops/action-gh-release` is kept on purpose (it is what Scorecard's
+    Token-Permissions check recognises, alert #92) and the finding is suppressed on that step with the reason.
+
 ### Fixed
 
 - **Automated PR reviewers no longer fail on Dependabot PRs.** The Robin and Qodo PR-Agent workflows ran on every
