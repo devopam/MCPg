@@ -30,9 +30,10 @@ jobs:
   review:
     # Dependabot-authored PRs are not reviewed automatically: a Dependabot-triggered
     # run does not see the repo's Actions secrets (they live in a separate "Dependabot
-    # secrets" store) and gets a read-only GITHUB_TOKEN, so the LLM_* inputs arrive
-    # empty and Robin fails on `llm-base-url`, and could not post a review anyway.
-    # A /review comment from the owner, a member or a collaborator still works on them.
+    # secrets" store), so the LLM_* inputs arrive empty and Robin fails on `llm-base-url`.
+    # To review them automatically, add the LLM_* secrets under Settings > Secrets >
+    # Dependabot and drop this condition. A /review comment from the owner, a member or
+    # a collaborator still works on them.
     if: |
       (
         github.event_name == 'pull_request' &&
