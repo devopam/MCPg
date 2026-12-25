@@ -15,7 +15,13 @@
 # flag, not assumed. Loosening pyproject.toml's actual floor for the
 # whole package would be the wrong fix; this scopes the exception to the
 # fuzzing container only.
-pip3 install --ignore-requires-python .
+#
+# -c constraints.txt: because of --ignore-requires-python, pip will also pick
+# dependency releases that dropped 3.11. When one of those has no cp311 wheel
+# pip falls back to a source build, and this image has no Rust toolchain
+# (rpds-py 2026.12.2 broke the build exactly this way). The constraints file
+# holds per-package caps, each with the reason it exists.
+pip3 install --ignore-requires-python -c .clusterfuzzlite/constraints.txt .
 
 # -maxdepth 1: the Dockerfile COPYs the harness to $SRC/ directly, but
 # `COPY . $SRC/mcpg` also copies the whole repo (including

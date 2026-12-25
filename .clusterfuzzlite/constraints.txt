@@ -1,0 +1,11 @@
+# Caps for the ClusterFuzzLite build only (see build.sh). The fuzz image runs
+# Python 3.11 and build.sh installs with --ignore-requires-python, so pip will
+# happily pick releases that dropped 3.11. Pin each one to the last release
+# that still ships a cp311 wheel; without a wheel pip builds from source and
+# the image has no Rust toolchain.
+#
+# rpds-py 2026.12.2 (2026-12-24) is Python >=3.12 only: no cp311 wheel, so the
+# build died on "cargo: not found" (cflite_batch run 51764761104).
+# Transitive: mcp -> jsonschema -> rpds-py.
+# Drop this once the fuzz base image ships Python >=3.12.
+rpds-py<2026.12
