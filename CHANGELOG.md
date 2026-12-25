@@ -23,6 +23,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The nightly ClusterFuzzLite batch fuzzing build works again.** `rpds-py` 2026.12.2 (released 2026-12-24)
+  needs Python 3.12 or newer and ships no 3.11 wheel. The fuzz image runs 3.11 and installs with
+  `--ignore-requires-python`, so pip picked it, tried to build it from source, and failed because the image has no
+  Rust toolchain (`cargo: No such file or directory`); both sanitizer jobs failed on 2026-12-25. The build now installs
+  with `-c .clusterfuzzlite/constraints.txt`, which caps `rpds-py` below 2026.12.
 - **Automated PR reviewers no longer fail on Dependabot PRs.** The Robin and Qodo PR-Agent workflows ran on every
   Dependabot bump and failed each time (`Input required and not supplied: llm-base-url` for Robin, `OPENAI_KEY not
   set` for Qodo): a Dependabot-triggered run reads the separate "Dependabot secrets" store rather than the repo's
