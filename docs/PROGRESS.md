@@ -23,7 +23,7 @@
   and **`pg_turbovec`** extension surfaces (each verified against the real
   extension; see `docs/pg_textsearch.md` / `docs/pg_turbovec.md`),
   `MCPG_ALLOWED_FUNCTIONS`, and the connection-pool health check.
-- **Last updated:** 2026-12-07
+- **Last updated:** 2026-12-31
 - **Branch:** `main`
 - **Tool count:** 294 maximal (296 with dynamic session intent) / 203 default read-only (source of truth:
   `tests/contract/tool_surface.snapshot.json`)
@@ -38,8 +38,12 @@
 
 ## Next action
 
-> Trunk is at 0.8.6. #381 and #382 are done; the open follow-up is #393
-> (whole-index count under tenant roles for `get_turboquant_heap_stats`). The feature roadmap (`docs/feature-shortlist.md`
+> Trunk is at 0.8.6. #381 and #382 are done, and #393 (whole-index count
+> under tenant roles for `get_turboquant_heap_stats`) is closed as not an
+> issue: on a real PostgreSQL 16 with pg_turboquant 0.1.0 the count
+> respects row-level security for a tenant role, because
+> `tq_index_heap_stats` is a plain invoker-rights plpgsql function. There
+> is no open issue. The feature roadmap (`docs/feature-shortlist.md`
 > §1–22) is fully shipped; the per-request-tenancy fix for HTTP/SSE
 > landed in 0.7.0 (tenancy redesigned onto `ServerMiddleware`). Two
 > open, non-urgent todos live in agent memory rather than as roadmap
